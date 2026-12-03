@@ -160,12 +160,14 @@ internal sealed class WorkbookSnapshotProvider
         }
     }
 
-    internal bool IsConfirmedRichImageCell(
+    internal bool TryCheckSavedRichImageCell(
         ExcelInterop.Workbook workbook,
         string sheetName,
         string cellAddress,
-        bool includeWpsDispImg)
+        bool includeWpsDispImg,
+        out bool isImage)
     {
+        isImage = false;
         if (workbook is null || string.IsNullOrWhiteSpace(sheetName) || string.IsNullOrWhiteSpace(cellAddress))
         {
             return false;
@@ -175,37 +177,89 @@ internal sealed class WorkbookSnapshotProvider
 
         try
         {
-            if (TryGetSavedLocalOoxmlPath(workbook, out var localPath))
-            {
-                var key = BuildFileCacheKey(localPath!);
-                if (TryCheckProbeCache(key, includeWpsDispImg, sheetName, normalizedAddr, out var cachedResult))
-                {
-                    return cachedResult;
-                }
-
-                using var lease = OpenFromPath(localPath!, includeWpsDispImg, deleteOnDispose: false);
-                UpdateProbeCache(key, includeWpsDispImg, workbook, lease.Extractor);
-                return lease.Extractor.TryGetImageCell(sheetName, normalizedAddr, includeWpsDispImg, out _);
-            }
-
-            if (!IsOpenXmlWorkbookFormat(workbook))
+            if (!TryGetSavedLocalOoxmlPath(workbook, out var localPath))
             {
                 return false;
             }
 
-            using var tempLease = AcquireSnapshot(workbook, includeWpsDispImg);
-            if (tempLease is null)
+            var key = BuildFileCacheKey(localPath!);
+            if (TryCheckProbeCache(key, includeWpsDispImg, sheetName, normalizedAddr, out var cachedResult))
             {
-                return false;
+                isImage = cachedResult;
+                return true;
             }
 
-            return tempLease.Extractor.TryGetImageCell(sheetName, normalizedAddr, includeWpsDispImg, out _);
+            using var lease = OpenFromPath(localPath!, includeWpsDispImg, deleteOnDispose: false);
+            UpdateProbeCache(key, includeWpsDispImg, workbook, lease.Extractor);
+            isImage = lease.Extractor.TryGetImageCell(sheetName, normalizedAddr, includeWpsDispImg, out _);
+            return true;
         }
         catch (Exception ex)
         {
-            _log.Error("Failed to verify rich image cell.", ex);
+            _log.Error("Failed to check saved rich image cell cache.", ex);
             return false;
         }
+    }
+
+    internal bool AcquireSnapshotAndConfirmRichImageCell(
+        ExcelInterop.Workbook workbook,
+        string sheetName,
+        string cellAddress,
+        bool includeWpsDispImg,
+        out WorkbookSnapshotLease? lease)
+    {
+        lease = null;
+        if (workbook is null || string.IsNullOrWhiteSpace(sheetName) || string.IsNullOrWhiteSpace(cellAddress))
+        {
+            return false;
+        }
+
+        var normalizedAddr = cellAddress.Replace("$", string.Empty).Trim().ToUpperInvariant();
+
+        try
+        {
+            lease = AcquireSnapshot(workbook, includeWpsDispImg);
+            if (lease is null)
+            {
+                return false;
+            }
+
+            if (lease.Extractor.TryGetImageCell(sheetName, normalizedAddr, includeWpsDispImg, out _))
+            {
+                return true;
+            }
+
+            lease.Dispose();
+            lease = null;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            lease?.Dispose();
+            lease = null;
+            _log.Error("Failed to acquire snapshot and verify rich image cell.", ex);
+            return false;
+        }
+    }
+
+    internal bool IsConfirmedRichImageCell(
+        ExcelInterop.Workbook workbook,
+        string sheetName,
+        string cellAddress,
+        bool includeWpsDispImg)
+    {
+        if (TryCheckSavedRichImageCell(workbook, sheetName, cellAddress, includeWpsDispImg, out var savedResult))
+        {
+            return savedResult;
+        }
+
+        if (AcquireSnapshotAndConfirmRichImageCell(workbook, sheetName, cellAddress, includeWpsDispImg, out var lease))
+        {
+            lease?.Dispose();
+            return true;
+        }
+
+        return false;
     }
 
     private WorkbookSnapshotLease OpenFromPath(string path, bool includeWpsDispImg, bool deleteOnDispose)

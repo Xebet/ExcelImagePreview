@@ -14,18 +14,21 @@ internal sealed class DecodedImage
         BitmapSource source,
         int pixelWidth,
         int pixelHeight,
-        string detectedExtension)
+        string detectedExtension,
+        bool hasTransparentPixels)
     {
         Source = source;
         PixelWidth = pixelWidth;
         PixelHeight = pixelHeight;
         DetectedExtension = detectedExtension;
+        HasTransparentPixels = hasTransparentPixels;
     }
 
     internal BitmapSource Source { get; }
     internal int PixelWidth { get; }
     internal int PixelHeight { get; }
     internal string DetectedExtension { get; }
+    internal bool HasTransparentPixels { get; }
 }
 
 internal static class ImageDecoder
@@ -72,7 +75,8 @@ internal static class ImageDecoder
                 return null;
             }
 
-            return new DecodedImage(frame, frame.PixelWidth, frame.PixelHeight, ext);
+            var hasTransparency = DetectHasTransparentPixels(frame);
+            return new DecodedImage(frame, frame.PixelWidth, frame.PixelHeight, ext, hasTransparency);
         }
         catch
         {
@@ -282,6 +286,57 @@ internal static class ImageDecoder
             frame.Freeze();
         }
 
-        return new DecodedImage(frame, frame.PixelWidth, frame.PixelHeight, ext);
+        var hasTransparency = DetectHasTransparentPixels(frame);
+        return new DecodedImage(frame, frame.PixelWidth, frame.PixelHeight, ext, hasTransparency);
+    }
+
+    private static bool DetectHasTransparentPixels(BitmapSource frame)
+    {
+        try
+        {
+            var fmt = frame.Format;
+            if (fmt == PixelFormats.Bgr24 ||
+                fmt == PixelFormats.Bgr32 ||
+                fmt == PixelFormats.Rgb24 ||
+                fmt == PixelFormats.Bgr555 ||
+                fmt == PixelFormats.Bgr565 ||
+                fmt == PixelFormats.Gray8 ||
+                fmt == PixelFormats.Gray16 ||
+                fmt == PixelFormats.BlackWhite)
+            {
+                return false;
+            }
+
+            BitmapSource bgra = (fmt == PixelFormats.Bgra32 || fmt == PixelFormats.Pbgra32)
+                ? frame
+                : new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+
+            var width = bgra.PixelWidth;
+            var height = bgra.PixelHeight;
+            if (width <= 0 || height <= 0)
+            {
+                return false;
+            }
+
+            var stride = width * 4;
+            var rowBuffer = new byte[stride];
+            for (var y = 0; y < height; y++)
+            {
+                bgra.CopyPixels(new System.Windows.Int32Rect(0, y, width, 1), rowBuffer, stride, 0);
+                for (var x = 3; x < stride; x += 4)
+                {
+                    if (rowBuffer[x] < 255)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

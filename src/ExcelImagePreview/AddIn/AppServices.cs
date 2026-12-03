@@ -38,6 +38,7 @@ internal static class AppServices
             catch (Exception ex)
             {
                 _status = $"Initialization failed: {ex.Message}";
+                new LocalDiagnosticLog().Error("Add-in initialization failed.", ex);
             }
         }
     }
@@ -159,7 +160,8 @@ internal static class AppServices
                     screenY,
                     windowHandle,
                     settings.IncludeWpsDispImg,
-                    timestampMs);
+                    timestampMs,
+                    allowUnsavedSnapshot: false);
                 _decisionEngine.RecordProbeHit(probeRequestSeq, hit);
             });
         }
@@ -178,7 +180,7 @@ internal static class AppServices
                     return;
                 }
 
-                LaunchGalleryForTarget(target);
+                LaunchGalleryForTarget(target, existingLease: null);
             });
         }
 
@@ -213,11 +215,12 @@ internal static class AppServices
                     screenY,
                     windowHandle,
                     settings.IncludeWpsDispImg,
-                    timestampMs);
+                    timestampMs,
+                    allowUnsavedSnapshot: false);
 
                 if (hit is not null && _decisionEngine.TryClaimLaunch(Environment.TickCount & int.MaxValue))
                 {
-                    LaunchGalleryForTarget(hit);
+                    LaunchGalleryForTarget(hit, existingLease: null);
                 }
             });
         }
@@ -244,24 +247,26 @@ internal static class AppServices
                 return false;
             }
 
-            LaunchGalleryForTarget(hit);
+            LaunchGalleryForTarget(hit, existingLease: null);
             return true;
         }
 
-        private void LaunchGalleryForTarget(ClickTargetRecord target)
+        private void LaunchGalleryForTarget(ClickTargetRecord target, WorkbookSnapshotLease? existingLease = null)
         {
             if (Volatile.Read(ref _disposed) != 0 || IsPreviewOpen)
             {
+                existingLease?.Dispose();
                 return;
             }
 
             if (ExcelDnaUtil.Application is not ExcelInterop.Application app)
             {
+                existingLease?.Dispose();
                 return;
             }
 
             var settings = _settings.Current;
-            var gallery = _galleryBuilder.Build(app, target, settings.IncludeWpsDispImg);
+            var gallery = _galleryBuilder.Build(app, target, settings.IncludeWpsDispImg, existingLease);
             if (gallery is null || gallery.Count == 0)
             {
                 gallery?.Dispose();

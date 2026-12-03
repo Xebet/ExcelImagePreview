@@ -25,30 +25,36 @@ internal sealed class WorksheetGalleryBuilder
         _log = log ?? NullDiagnosticLog.Instance;
     }
 
-    internal PreviewGallery? Build(ExcelInterop.Application app, ClickTargetRecord target, bool includeWpsDispImg)
+    internal PreviewGallery? Build(
+        ExcelInterop.Application app,
+        ClickTargetRecord target,
+        bool includeWpsDispImg,
+        WorkbookSnapshotLease? existingLease = null)
     {
-        WorkbookSnapshotLease? lease = null;
+        WorkbookSnapshotLease? lease = existingLease;
         try
         {
             var workbook = app.ActiveWorkbook;
             if (workbook is null)
             {
+                lease?.Dispose();
                 return null;
             }
 
             var sheet = ResolveTargetWorksheet(workbook, target.SheetName);
             if (sheet is null)
             {
+                lease?.Dispose();
                 return null;
             }
 
-            lease = _snapshotProvider.AcquireSnapshot(workbook, includeWpsDispImg);
+            lease ??= _snapshotProvider.AcquireSnapshot(workbook, includeWpsDispImg);
             var extracted = lease?.Extractor.ExtractSheet(sheet.Name, includeWpsDispImg);
 
             var entries = new List<GalleryBuildEntry>();
 
             // 1. Collect all visible floating picture shapes from live sheet
-            var liveFloatingShapes = EnumerateLiveFloatingShapes(sheet);
+            var liveFloatingShapes = EnumerateLiveFloatingShapes(sheet, target);
             var ooxmlFloatingById = new Dictionary<int, ExtractedFloatingImage>();
             var ooxmlFloatingByName = new Dictionary<string, List<ExtractedFloatingImage>>(StringComparer.OrdinalIgnoreCase);
             if (extracted is not null)
@@ -255,14 +261,14 @@ internal sealed class WorksheetGalleryBuilder
         return workbook.ActiveSheet as ExcelInterop.Worksheet;
     }
 
-    private static List<LiveFloatingShape> EnumerateLiveFloatingShapes(ExcelInterop.Worksheet sheet)
+    private static List<LiveFloatingShape> EnumerateLiveFloatingShapes(ExcelInterop.Worksheet sheet, ClickTargetRecord target)
     {
         var result = new List<LiveFloatingShape>();
         try
         {
             foreach (ExcelInterop.Shape shape in sheet.Shapes)
             {
-                CollectLiveShapesRecursive(shape, result);
+                CollectLiveShapesRecursive(shape, target, result);
             }
         }
         catch
@@ -272,7 +278,7 @@ internal sealed class WorksheetGalleryBuilder
         return result;
     }
 
-    private static void CollectLiveShapesRecursive(ExcelInterop.Shape shape, List<LiveFloatingShape> result)
+    private static void CollectLiveShapesRecursive(ExcelInterop.Shape shape, ClickTargetRecord target, List<LiveFloatingShape> result)
     {
         try
         {
@@ -284,6 +290,19 @@ internal sealed class WorksheetGalleryBuilder
             var shapeType = ExcelHitTester.GetShapeType(shape);
             if (shapeType == ExcelHitTester.MsoPicture || shapeType == ExcelHitTester.MsoLinkedPicture)
             {
+                var shapeId = shape.ID;
+                var shapeName = shape.Name ?? string.Empty;
+                var isTriggered = target.Kind == HitTargetKind.FloatingShape &&
+                                  ((target.ShapeId > 0 && target.ShapeId == shapeId) ||
+                                   (!string.IsNullOrEmpty(target.ShapeName) &&
+                                    string.Equals(target.ShapeName, shapeName, StringComparison.OrdinalIgnoreCase)));
+
+                // AutoFilter collapses xlMoveAndSize floating pictures inside filtered-out rows to Height == 0.
+                if (!isTriggered && (shape.Width <= 0.5 || shape.Height <= 0.5))
+                {
+                    return;
+                }
+
                 var row = 1;
                 var col = 1;
                 try
@@ -319,8 +338,8 @@ internal sealed class WorksheetGalleryBuilder
                 }
 
                 result.Add(new LiveFloatingShape(
-                    shape.ID,
-                    shape.Name ?? string.Empty,
+                    shapeId,
+                    shapeName,
                     row,
                     col,
                     shape.Top,
@@ -335,7 +354,7 @@ internal sealed class WorksheetGalleryBuilder
             {
                 foreach (ExcelInterop.Shape child in shape.GroupItems)
                 {
-                    CollectLiveShapesRecursive(child, result);
+                    CollectLiveShapesRecursive(child, target, result);
                 }
             }
         }

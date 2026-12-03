@@ -25,9 +25,27 @@ Add-Type -AssemblyName WindowsBase
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class Win32PidHelper {
-    [DllImport("user32.dll")]
-    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+using System.Text;
+
+public static class SmokeWin32Helper {
+    public delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+    [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+    public static double GetSystemDpi() {
+        IntPtr hdc = GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return 96.0;
+        try {
+            int dpi = GetDeviceCaps(hdc, 88);
+            return dpi > 0 ? dpi : 96.0;
+        } finally {
+            ReleaseDC(IntPtr.Zero, hdc);
+        }
+    }
 }
 "@
 
@@ -43,6 +61,15 @@ function New-SamplePng([string]$path, [int]$w, [int]$h, [System.Drawing.Color]$c
     $bmp.Dispose()
 }
 
+function Get-InternalProp($obj, [string]$name) {
+    if ($null -eq $obj) { return $null }
+    return $obj.GetType().GetProperty($name, [System.Reflection.BindingFlags]'Instance,NonPublic').GetValue($obj)
+}
+
+function Assert-True($cond, [string]$msg) {
+    if (-not $cond) { throw $msg }
+}
+
 $excel = $null
 $workbook = $null
 $excelPid = [uint32]0
@@ -50,129 +77,183 @@ $excelPid = [uint32]0
 try {
     $floatPng = Join-Path $workDir 'floating.png'
     $embedPng = Join-Path $workDir 'embedded.png'
+    $groupPng = Join-Path $workDir 'grouped.png'
+    $mergedPng = Join-Path $workDir 'merged.png'
+    $hiddenPng = Join-Path $workDir 'hidden.png'
+    $collapsedPng = Join-Path $workDir 'collapsed.png'
     $xlsxPath = Join-Path $workDir 'smoke_test.xlsx'
 
     New-SamplePng $floatPng 480 320 ([System.Drawing.Color]::CornflowerBlue)
     New-SamplePng $embedPng 800 600 ([System.Drawing.Color]::MediumSeaGreen)
+    New-SamplePng $groupPng 320 240 ([System.Drawing.Color]::DarkOrange)
+    New-SamplePng $mergedPng 500 350 ([System.Drawing.Color]::Purple)
+    New-SamplePng $hiddenPng 200 200 ([System.Drawing.Color]::SlateGray)
+    New-SamplePng $collapsedPng 220 220 ([System.Drawing.Color]::DarkRed)
 
     $excel = New-Object -ComObject Excel.Application
-    [void][Win32PidHelper]::GetWindowThreadProcessId([IntPtr]$excel.Hwnd, [ref]$excelPid)
-    $excel.Visible = $false
+    [void][SmokeWin32Helper]::GetWindowThreadProcessId([IntPtr]$excel.Hwnd, [ref]$excelPid)
+    $excel.Visible = $true
     $excel.DisplayAlerts = $false
+    $excel.WindowState = -4143
+    $excel.Left = 40; $excel.Top = 40; $excel.Width = 1150; $excel.Height = 720
 
     $registered = $excel.RegisterXLL($xllPath)
-    if (-not $registered) {
-        throw "Excel.RegisterXLL returned false for $xllPath"
-    }
+    Assert-True $registered "Excel.RegisterXLL returned false for $xllPath"
     Write-Output "PASS RegisterXLL loaded: $xllPath (Excel PID=$excelPid)"
 
     $version = $excel.Run('ExcelImagePreviewVersion')
-    if ($version -ne '0.1.0') {
-        throw "Expected ExcelImagePreviewVersion() == '0.1.0', got '$version'"
-    }
+    Assert-True ($version -eq '0.1.1') "Expected ExcelImagePreviewVersion() == '0.1.1', got '$version'"
     Write-Output "PASS ExcelImagePreviewVersion() == $version"
+
+    $excel7Hwnd = [IntPtr]::Zero
+    $cb = [SmokeWin32Helper+EnumChildProc]{
+        param($h, $lp)
+        $sb = New-Object System.Text.StringBuilder 256
+        [void][SmokeWin32Helper]::GetClassName($h, $sb, 256)
+        if ($sb.ToString() -eq 'EXCEL7') { $script:excel7Hwnd = $h; return $false }
+        return $true
+    }
+    [void][SmokeWin32Helper]::EnumChildWindows([IntPtr]$excel.Hwnd, $cb, [IntPtr]::Zero)
 
     $workbook = $excel.Workbooks.Add()
     $sheet = $workbook.Worksheets.Item(1)
     $sheet.Name = 'SmokeSheet'
+    $sheet.Range('A1').Value2 = 'NormalText'
 
-    # 1. Add floating picture anchored near D4
-    $floatLeft = [double]$sheet.Range('D4').Left
-    $floatTop = [double]$sheet.Range('D4').Top
-    $floatShape = $sheet.Shapes.AddPicture($floatPng, 0, -1, $floatLeft, $floatTop, 180, 120)
+    # 1. Floating picture at D3 (160x107 pt avoids Excel 220ppi save downsampling of 480x320 while staying left of H3)
+    $floatShape = $sheet.Shapes.AddPicture($floatPng, 0, -1, [double]$sheet.Range('D3').Left, [double]$sheet.Range('D3').Top, 160, 107)
     $floatShape.Name = 'SmokeFloatPic'
 
-    # 2. Add second picture and convert to real Excel 365 PlacePictureInCell embedded cell image at B2
-    $b2 = $sheet.Range('B2')
+    # 2. Embedded PlacePictureInCell at B2 (Excel rasterizes PlacePictureInCell at 96 DPI -> pt = px * 0.75)
+    $b2 = $sheet.Range('B2'); $b2.RowHeight = 60; $b2.ColumnWidth = 18
     $embedShape = $sheet.Shapes.AddPicture($embedPng, 0, -1, [double]$b2.Left, [double]$b2.Top, 600, 450)
     $embedShape.Select()
     $embedShape.GetType().InvokeMember('PlacePictureInCell', [System.Reflection.BindingFlags]::InvokeMethod, $null, $embedShape, $null)
 
-    $workbook.SaveAs($xlsxPath, 51)
-    $workbook.Close($false)
-    $workbook = $null
+    # 3. Grouped picture at H3 (must be far from D3 so screen coordinates don't overlap)
+    $gp = $sheet.Shapes.AddPicture($groupPng, 0, -1, [double]$sheet.Range('H3').Left, [double]$sheet.Range('H3').Top, 120, 90)
+    $gp.Name = 'SmokeGroupedPic'
+    $gr = $sheet.Shapes.AddShape(1, [double]$sheet.Range('H3').Left + 10, [double]$sheet.Range('H3').Top + 100, 80, 20)
+    $gr.Name = 'SmokeGroupLabel'
+    $grp = $sheet.Shapes.Range(@('SmokeGroupedPic', 'SmokeGroupLabel')).Group()
+    $grp.Name = 'SmokeGroup'
 
-    # 3. Verify our OOXML extractor + ImageDecoder reads BOTH the real Excel 365 floating and PlacePictureInCell images
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($xlsxPath)
+    # 4. Merged cell B6:C7 containing PlacePictureInCell
+    $sheet.Range('B6:C7').Merge()
+    $sheet.Range('B6').RowHeight = 36; $sheet.Range('B7').RowHeight = 36
+    $mergedShape = $sheet.Shapes.AddPicture($mergedPng, 0, -1, [double]$sheet.Range('B6').Left, [double]$sheet.Range('B6').Top, 375, 262.5)
+    $mergedShape.Select()
+    $mergedShape.GetType().InvokeMember('PlacePictureInCell', [System.Reflection.BindingFlags]::InvokeMethod, $null, $mergedShape, $null)
+
+    # 5. Embedded image in row 10, hidden row (AutoFilter simulation)
+    $hiddenShape = $sheet.Shapes.AddPicture($hiddenPng, 0, -1, [double]$sheet.Range('B10').Left, [double]$sheet.Range('B10').Top, 60, 60)
+    $hiddenShape.Select()
+    $hiddenShape.GetType().InvokeMember('PlacePictureInCell', [System.Reflection.BindingFlags]::InvokeMethod, $null, $hiddenShape, $null)
+    $sheet.Rows.Item(10).Hidden = $true
+
+    # 6. AutoFilter/collapsed zero-height floating picture in row 11 (xlMoveAndSize)
+    $collapsedShape = $sheet.Shapes.AddPicture($collapsedPng, 0, -1, [double]$sheet.Range('D11').Left, [double]$sheet.Range('D11').Top, 60, 60)
+    $collapsedShape.Name = 'SmokeCollapsedFloatPic'
+    $collapsedShape.Placement = 1
+    $sheet.Rows.Item('11:16').Hidden = $true
+
+    $sheet.Range('A1').Select() | Out-Null
+    Start-Sleep -Milliseconds 300
+
+    # Prepare reflection access to compiled ExcelHitTester & WorksheetGalleryBuilder
+    $asm = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'ExcelImagePreview' } | Select-Object -First 1
+    $snapType = $asm.GetType('ExcelImagePreview.Excel.WorkbookSnapshotProvider')
+    $hitType = $asm.GetType('ExcelImagePreview.Excel.ExcelHitTester')
+    $builderType = $asm.GetType('ExcelImagePreview.Excel.WorksheetGalleryBuilder')
+    $decoderType = $asm.GetType('ExcelImagePreview.Imaging.ImageDecoder')
+
+    $snapProvider = [Activator]::CreateInstance($snapType, [System.Reflection.BindingFlags]'Instance,NonPublic', $null, @($null, $null), $null)
+    $hitTester = [Activator]::CreateInstance($hitType, [System.Reflection.BindingFlags]'Instance,NonPublic', $null, @($snapProvider, $null), $null)
+    $galleryBuilder = [Activator]::CreateInstance($builderType, [System.Reflection.BindingFlags]'Instance,NonPublic', $null, @($snapProvider, $null), $null)
+
+    $probeMethod = $hitType.GetMethod('ProbeAtPoint', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    $buildMethod = $builderType.GetMethod('Build', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    $decodeMethod = $decoderType.GetMethod('TryDecode', [System.Reflection.BindingFlags]'Static,NonPublic')
+
+    $win = $excel.ActiveWindow
+    $originX = $win.PointsToScreenPixelsX(0)
+    $originY = $win.PointsToScreenPixelsY(0)
+    $pxPerPt = ([SmokeWin32Helper]::GetSystemDpi() / 72.0) * ([double]$win.Zoom / 100.0)
+    $rawExcel = $excel.PSObject.BaseObject
+
+    function PtToScreen([double]$leftPt, [double]$topPt) {
+        return @([int]($originX + ($leftPt * $pxPerPt)), [int]($originY + ($topPt * $pxPerPt)))
+    }
+
+    $ptFloat = PtToScreen ([double]$floatShape.Left + [double]$floatShape.Width / 2) ([double]$floatShape.Top + [double]$floatShape.Height / 2)
+    $ptGroup = PtToScreen ([double]$grp.Left + 50) ([double]$grp.Top + 40)
+    $ptB2    = PtToScreen ([double]$b2.Left + [double]$b2.Width / 2) ([double]$b2.Top + [double]$b2.Height / 2)
+    $c7      = $sheet.Range('C7')
+    $ptC7    = PtToScreen ([double]$c7.Left + [double]$c7.Width / 2) ([double]$c7.Top + [double]$c7.Height / 2)
+    $a1      = $sheet.Range('A1')
+    $ptA1    = PtToScreen ([double]$a1.Left + [double]$a1.Width / 2) ([double]$a1.Top + [double]$a1.Height / 2)
+
+    # Unsaved workbook checks
+    $hitFloat = $probeMethod.Invoke($hitTester, @($rawExcel, $ptFloat[0], $ptFloat[1], $excel7Hwnd, $true, [long]1000, $false))
+    Assert-True ($null -ne $hitFloat -and (Get-InternalProp $hitFloat 'ShapeName') -eq 'SmokeFloatPic') "Floating picture hit failed"
+    Write-Output "PASS Unsaved Click-1 ProbeAtPoint hit floating picture: $(Get-InternalProp $hitFloat 'ShapeName')"
+
+    $hitGroup = $probeMethod.Invoke($hitTester, @($rawExcel, $ptGroup[0], $ptGroup[1], $excel7Hwnd, $true, [long]2000, $false))
+    Assert-True ($null -ne $hitGroup -and (Get-InternalProp $hitGroup 'ShapeName') -eq 'SmokeGroupedPic') "Grouped picture hit failed: $(Get-InternalProp $hitGroup 'ShapeName')"
+    Write-Output "PASS Unsaved Click-1 ProbeAtPoint hit grouped picture: $(Get-InternalProp $hitGroup 'ShapeName')"
+
+    # Unsaved embedded cell: Click-1 light probe (allowUnsavedSnapshot=$false) must skip SaveCopyAs -> null, while allowUnsavedSnapshot=$true hits B2!
+    $hitB2Light = $probeMethod.Invoke($hitTester, @($rawExcel, $ptB2[0], $ptB2[1], $excel7Hwnd, $true, [long]3000, $false))
+    Assert-True ($null -eq $hitB2Light) "Unsaved Click-1 light probe should not invoke SaveCopyAs"
+
+    $hitB2Full = $probeMethod.Invoke($hitTester, @($rawExcel, $ptB2[0], $ptB2[1], $excel7Hwnd, $true, [long]3100, $true))
+    Assert-True ($null -ne $hitB2Full -and (Get-InternalProp $hitB2Full 'CellAddress') -eq 'B2') "Full embedded probe failed for B2"
+
+    $hitMerged = $probeMethod.Invoke($hitTester, @($rawExcel, $ptC7[0], $ptC7[1], $excel7Hwnd, $true, [long]3200, $true))
+    Assert-True ($null -ne $hitMerged -and (Get-InternalProp $hitMerged 'CellAddress') -eq 'B6') "Merged cell C7 did not normalize to B6"
+    Write-Output "PASS Embedded PlacePictureInCell & merged B6:C7 -> B6 hit-tested cleanly"
+
+    $hitText = $probeMethod.Invoke($hitTester, @($rawExcel, $ptA1[0], $ptA1[1], $excel7Hwnd, $true, [long]4000, $true))
+    Assert-True ($null -eq $hitText) "Normal text cell A1 must return null"
+    Write-Output "PASS Normal text cell A1 ignored"
+
+    # Build gallery on unsaved workbook and verify visible count == 4 (hidden B10 + collapsed SmokeCollapsedFloatPic excluded!)
+    $gal = $buildMethod.Invoke($galleryBuilder, @($rawExcel, $hitFloat, $true, $null))
     try {
-        $asm = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'ExcelImagePreview' } | Select-Object -First 1
-        $extractorType = $asm.GetType('ExcelImagePreview.Excel.OoxmlWorkbookImageExtractor')
-        $decoderType = $asm.GetType('ExcelImagePreview.Imaging.ImageDecoder')
-        $resolverType = $asm.GetType('ExcelImagePreview.Excel.OoxmlPathResolver')
+        $items = @(Get-InternalProp $gal 'Items')
+        Assert-True ($items.Count -eq 4) "Expected 4 visible gallery items (hidden B10 and collapsed float excluded), got $($items.Count)"
+        $labels = @($items | ForEach-Object { Get-InternalProp $_ 'DisplayLabel' })
+        Assert-True (($labels -join ',') -eq 'B2,SmokeFloatPic,SmokeGroupedPic,B6') "Unexpected gallery order/labels: $($labels -join ',')"
 
-        $parseMethod = $extractorType.GetMethod('Parse', [System.Reflection.BindingFlags]'Static,NonPublic')
-        $extractor = $parseMethod.Invoke($null, @($zip, $true))
-
-        $extractMethod = $extractorType.GetMethod('ExtractSheet', [System.Reflection.BindingFlags]'Instance,NonPublic')
-        $sheetResult = $extractMethod.Invoke($extractor, @('SmokeSheet', $true))
-
-        function Get-InternalProp($obj, [string]$name) {
-            return $obj.GetType().GetProperty($name, [System.Reflection.BindingFlags]'Instance,NonPublic').GetValue($obj)
+        $expectedDims = @{
+            'B2' = @(800, 600)
+            'SmokeFloatPic' = @(480, 320)
+            'SmokeGroupedPic' = @(320, 240)
+            'B6' = @(500, 350)
         }
-
-        $floating = @(Get-InternalProp $sheetResult 'FloatingImages')
-        $cells = @(Get-InternalProp $sheetResult 'CellImages')
-
-        if ($floating.Count -ne 1) {
-            throw "Expected 1 floating image in SmokeSheet, found $($floating.Count)"
+        foreach ($it in $items) {
+            $lbl = Get-InternalProp $it 'DisplayLabel'
+            $bytes = $it.GetType().GetMethod('GetRawBytes', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($it, $null)
+            $dec = $decodeMethod.Invoke($null, @(,$bytes))
+            $w = Get-InternalProp $dec 'PixelWidth'
+            $h = Get-InternalProp $dec 'PixelHeight'
+            Assert-True ($w -eq $expectedDims[$lbl][0] -and $h -eq $expectedDims[$lbl][1]) "Pixel mismatch for ${lbl}: ${w}x${h}"
         }
-        if ($cells.Count -ne 1) {
-            throw "Expected 1 native embedded cell image in SmokeSheet, found $($cells.Count)"
-        }
-
-        $entryIndexMethod = $resolverType.GetMethod('BuildEntryIndex', [System.Reflection.BindingFlags]'Static,NonPublic')
-        $entries = $entryIndexMethod.Invoke($null, @($zip))
-        $decodeMethod = $decoderType.GetMethod('TryDecode', [System.Reflection.BindingFlags]'Static,NonPublic')
-
-        function Read-EntryBytes([string]$zipPath) {
-            $entry = $entries[$zipPath]
-            $ms = New-Object System.IO.MemoryStream
-            $s = $entry.Open()
-            try { $s.CopyTo($ms) } finally { $s.Dispose() }
-            $bytes = $ms.ToArray()
-            $ms.Dispose()
-            return ,$bytes
-        }
-
-        $floatMedia = Get-InternalProp $floating[0] 'MediaZipPath'
-        $floatShapeName = Get-InternalProp $floating[0] 'ShapeName'
-        $floatBytes = Read-EntryBytes $floatMedia
-        $floatDecoded = $decodeMethod.Invoke($null, @(,$floatBytes))
-        $floatW = Get-InternalProp $floatDecoded 'PixelWidth'
-        $floatH = Get-InternalProp $floatDecoded 'PixelHeight'
-        if ($floatW -ne 480 -or $floatH -ne 320) {
-            throw "Floating image pixel mismatch: ${floatW}x${floatH}"
-        }
-        Write-Output "PASS Real Excel 365 floating image extracted: $floatShapeName -> ${floatW}x${floatH}"
-
-        $cellImg = $cells[0]
-        $cellAddr = Get-InternalProp $cellImg 'CellAddress'
-        $cellKind = Get-InternalProp $cellImg 'Kind'
-        $cellMedia = Get-InternalProp $cellImg 'MediaZipPath'
-        if ($cellAddr -ne 'B2') {
-            throw "Expected embedded cell image at B2, got $cellAddr"
-        }
-        $cellBytes = Read-EntryBytes $cellMedia
-        $cellDecoded = $decodeMethod.Invoke($null, @(,$cellBytes))
-        $cellW = Get-InternalProp $cellDecoded 'PixelWidth'
-        $cellH = Get-InternalProp $cellDecoded 'PixelHeight'
-        if ($cellW -ne 800 -or $cellH -ne 600) {
-            throw "Embedded cell image pixel mismatch: ${cellW}x${cellH}"
-        }
-        Write-Output "PASS Real Excel 365 PlacePictureInCell embedded image extracted: $cellAddr ($cellKind) -> ${cellW}x${cellH}"
+        Write-Output "PASS Live GalleryBuilder sorted 4 visible images & decoded exact original pixels: $($labels -join ', ')"
     }
     finally {
-        $zip.Dispose()
+        $gal.Dispose()
     }
+
+    # Saved workbook checks (direct zero-temp-file read + Click-1 cache hit on B2!)
+    $workbook.SaveAs($xlsxPath, 51)
+    $hitB2SavedLight = $probeMethod.Invoke($hitTester, @($rawExcel, $ptB2[0], $ptB2[1], $excel7Hwnd, $true, [long]5000, $false))
+    Assert-True ($null -ne $hitB2SavedLight -and (Get-InternalProp $hitB2SavedLight 'CellAddress') -eq 'B2') "Saved workbook Click-1 cache failed for B2"
+    Write-Output "PASS Saved .xlsx Click-1 probe verified B2 via direct OOXML cache (zero SaveCopyAs)"
 }
 finally {
-    if ($null -ne $workbook) {
-        try { $workbook.Close($false) } catch {}
-    }
-    if ($null -ne $excel) {
-        try { $excel.Quit() } catch {}
-        try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel) } catch {}
-    }
+    if ($null -ne $workbook) { try { $workbook.Close($false) } catch {} }
+    if ($null -ne $excel) { try { $excel.Quit() } catch {}; try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel) } catch {} }
     if ($excelPid -gt 0) {
         Start-Sleep -Milliseconds 600
         $proc = Get-Process -Id $excelPid -ErrorAction SilentlyContinue

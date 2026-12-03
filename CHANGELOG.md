@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.1] - 2026-12-03
+
+### Fixed
+- Properly extract `Excel.Shape` from legacy Excel 365 `RangeFromPoint` COM wrappers (`Picture` and `GroupObject`) so grouped pictures are reliably hit-tested on double-click.
+- Avoid invoking `Workbook.SaveCopyAs` during single-click (`Click-1`) probe on unsaved/dirty workbooks, and reuse a single OOXML snapshot lease between `SheetBeforeDoubleClick` validation and `WorksheetGalleryBuilder`.
+- Exclude AutoFilter-collapsed zero-height/zero-width floating shapes (`xlMoveAndSize`) from the preview gallery unless explicitly triggered.
+- Inspect actual pixel alpha bytes in `ImageDecoder` so opaque 32bpp images render directly on the dimmed backdrop without a checkerboard.
+- Explicitly set window focus/foreground on the STA WPF preview overlay so `Esc` and keyboard navigation work immediately on launch; temporarily release `Topmost` while the save-file dialog is modal.
+- Expand left/right proximity hover zones to `180` DIPs with clearer hover visual feedback, and log add-in startup errors to the local diagnostic log.
+
+### Added
+- Expanded STA WPF overlay interaction tests (close button, Esc, backdrop click, double-click image close, mouse wheel anchored zoom, percentage toggle, pan, transparency detection, raw download preservation) and full live Excel 365 64-bit COM smoke test coverage.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

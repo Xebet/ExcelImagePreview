@@ -18,6 +18,7 @@ public sealed class ImageDecoderTests
         Assert.Equal(120, png!.PixelWidth);
         Assert.Equal(80, png.PixelHeight);
         Assert.Equal(".png", png.DetectedExtension);
+        Assert.False(png.HasTransparentPixels);
 
         var jpgBytes = CreateJpegBytes(96, 64, Color.Coral, exifOrientation: null);
         var jpg = ImageDecoder.TryDecode(jpgBytes);
@@ -25,12 +26,31 @@ public sealed class ImageDecoderTests
         Assert.Equal(96, jpg!.PixelWidth);
         Assert.Equal(64, jpg.PixelHeight);
         Assert.Equal(".jpg", jpg.DetectedExtension);
+        Assert.False(jpg.HasTransparentPixels);
+    }
+
+    [Fact]
+    public void TryDecode_DetectsGenuineTransparencyOnlyWhenAlphaBelow255()
+    {
+        using var bmp = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            using var brush = new SolidBrush(Color.Crimson);
+            g.FillEllipse(brush, 8, 8, 48, 48);
+        }
+
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        var decoded = ImageDecoder.TryDecode(ms.ToArray());
+
+        Assert.NotNull(decoded);
+        Assert.True(decoded!.HasTransparentPixels);
     }
 
     [Fact]
     public void TryDecode_AppliesExifOrientation6Rotation()
     {
-        // Landscape 100x50 image tagged with EXIF Orientation 6 (Rotate 90 CW) should decode as 50x100.
         var rotatedBytes = CreateJpegBytes(100, 50, Color.DarkOliveGreen, exifOrientation: 6);
         var decoded = ImageDecoder.TryDecode(rotatedBytes);
         Assert.NotNull(decoded);
@@ -70,8 +90,8 @@ public sealed class ImageDecoderTests
         if (exifOrientation.HasValue)
         {
             var prop = (PropertyItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(PropertyItem));
-            prop.Id = 0x0112; // Orientation
-            prop.Type = 3;    // Short
+            prop.Id = 0x0112;
+            prop.Type = 3;
             prop.Len = 2;
             prop.Value = BitConverter.GetBytes(exifOrientation.Value);
             bmp.SetPropertyItem(prop);

@@ -100,6 +100,7 @@ internal sealed class PreviewOverlayWindow : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Topmost = true;
+        Focusable = true;
         Background = Brushes.Transparent;
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
@@ -358,12 +359,110 @@ internal sealed class PreviewOverlayWindow : Window
     internal bool CanGoNext => _currentIndex + 1 < _gallery.Count;
     internal bool IsLeftNavActive => _leftNavZone.Visibility == Visibility.Visible;
     internal bool IsRightNavActive => _rightNavZone.Visibility == Visibility.Visible;
+    internal double CurrentPanX => _panX;
+    internal double CurrentPanY => _panY;
+    internal bool IsImageCheckerboardActive => _imageFrame.Background is DrawingBrush;
 
     internal void InvokeZoomIn() => ZoomIn();
     internal void InvokeZoomOut() => ZoomOut();
     internal void InvokeNext() => NavigateNext();
     internal void InvokePrevious() => NavigatePrevious();
     internal void InvokeToggleActualOrFit() => ToggleActualOrFit();
+    internal void InvokeCloseButton() => ClosePreview();
+
+    internal void SimulateBackdropClick()
+    {
+        if (ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            return;
+        }
+
+        ClosePreview();
+    }
+
+    internal void SimulateImageDoubleClick()
+    {
+        if (_imagePressed)
+        {
+            _imagePressed = false;
+            _isPanningImage = false;
+        }
+
+        ClosePreview();
+    }
+
+    internal void SimulateLeftNavZoneClick()
+    {
+        if (IsLeftNavActive)
+        {
+            NavigatePrevious();
+        }
+    }
+
+    internal void SimulateRightNavZoneClick()
+    {
+        if (IsRightNavActive)
+        {
+            NavigateNext();
+        }
+    }
+
+    internal void SimulateImagePan(double dxDip, double dyDip)
+    {
+        _panX += dxDip;
+        _panY += dyDip;
+        ApplyTransformAndLabel();
+    }
+
+    internal void SimulateWheelZoom(int delta, double offsetFromCenterX = 0, double offsetFromCenterY = 0, bool anchorCursor = false)
+    {
+        if (_currentDecoded is null || delta == 0)
+        {
+            return;
+        }
+
+        var oldZoom = _zoom;
+        var newZoom = ViewportCalculator.ZoomByWheelDelta(oldZoom, delta);
+        if (Math.Abs(newZoom - oldZoom) < 1e-6)
+        {
+            return;
+        }
+
+        if (anchorCursor)
+        {
+            (_panX, _panY) = ViewportCalculator.ComputePanForZoomAroundOffset(
+                offsetFromCenterX,
+                offsetFromCenterY,
+                oldZoom,
+                newZoom,
+                _panX,
+                _panY);
+        }
+        else
+        {
+            var ratio = newZoom / oldZoom;
+            _panX *= ratio;
+            _panY *= ratio;
+        }
+
+        _zoom = newZoom;
+        ApplyTransformAndLabel();
+    }
+
+    internal static void SaveImageBytesToFile(string filePath, byte[] rawBytes)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new ArgumentException("File path is required.", nameof(filePath));
+        }
+
+        if (rawBytes is null || rawBytes.Length == 0)
+        {
+            throw new ArgumentException("Image bytes cannot be empty.", nameof(rawBytes));
+        }
+
+        File.WriteAllBytes(filePath, rawBytes);
+    }
 
     internal Rect GetRenderedImageBoundsDip()
     {
@@ -460,6 +559,15 @@ internal sealed class PreviewOverlayWindow : Window
         AnimateOpacity(_rootGrid, 1.0, 120);
         UpdateNavUiState();
         LoadImageAtIndex(_currentIndex);
+
+        var hwndSource = PresentationSource.FromVisual(this) as HwndSource;
+        if (hwndSource is not null && hwndSource.Handle != IntPtr.Zero)
+        {
+            NativeMethods.SetForegroundWindow(hwndSource.Handle);
+        }
+
+        Activate();
+        Keyboard.Focus(this);
         Focus();
     }
 
@@ -675,7 +783,7 @@ internal sealed class PreviewOverlayWindow : Window
         Canvas.SetLeft(_imageFrame, -dipWidth / 2.0);
         Canvas.SetTop(_imageFrame, -dipHeight / 2.0);
 
-        _imageFrame.Background = HasAlphaFormat(decoded.Source.Format)
+        _imageFrame.Background = decoded.HasTransparentPixels
             ? CreateSubtleCheckerboardBrush()
             : Brushes.Transparent;
 
@@ -938,12 +1046,24 @@ internal sealed class PreviewOverlayWindow : Window
             Filter = $"图片文件 (*{ext})|*{ext}|所有文件 (*.*)|*.*"
         };
 
-        var result = dlg.ShowDialog(this);
+        bool? result;
+        Topmost = false;
+        try
+        {
+            result = dlg.ShowDialog(this);
+        }
+        finally
+        {
+            Topmost = true;
+            Activate();
+            Focus();
+        }
+
         if (result == true && !string.IsNullOrWhiteSpace(dlg.FileName))
         {
             try
             {
-                File.WriteAllBytes(dlg.FileName, rawBytes);
+                SaveImageBytesToFile(dlg.FileName, rawBytes);
                 ShowToast($"已保存：{Path.GetFileName(dlg.FileName)}");
             }
             catch (Exception ex)
@@ -985,6 +1105,11 @@ internal sealed class PreviewOverlayWindow : Window
 
     private (Grid Zone, Border Pill) BuildProximityNavZone(bool isLeft)
     {
+        var restingBg = CreateFrozenBrush(Color.FromArgb(0xCC, 0x1C, 0x1D, 0x21));
+        var hoverBg = CreateFrozenBrush(Color.FromArgb(0xEE, 0x28, 0x2A, 0x30));
+        var restingBorder = CreateFrozenBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF));
+        var hoverBorder = CreateFrozenBrush(Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF));
+
         var pill = new Border
         {
             Width = 48,
@@ -993,8 +1118,8 @@ internal sealed class PreviewOverlayWindow : Window
             HorizontalAlignment = isLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = isLeft ? new Thickness(28, 0, 0, 0) : new Thickness(0, 0, 28, 0),
-            Background = CreateFrozenBrush(Color.FromArgb(0xCC, 0x1C, 0x1D, 0x21)),
-            BorderBrush = CreateFrozenBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
+            Background = restingBg,
+            BorderBrush = restingBorder,
             BorderThickness = new Thickness(1),
             Opacity = 0.0,
             Child = isLeft ? PreviewIcons.CreateChevronLeftIcon() : PreviewIcons.CreateChevronRightIcon()
@@ -1002,7 +1127,7 @@ internal sealed class PreviewOverlayWindow : Window
 
         var zone = new Grid
         {
-            Width = 150,
+            Width = 180,
             HorizontalAlignment = isLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Stretch,
             Margin = new Thickness(0, 80, 0, 110),
@@ -1011,8 +1136,18 @@ internal sealed class PreviewOverlayWindow : Window
         };
         zone.Children.Add(pill);
 
-        zone.MouseEnter += (_, _) => AnimateOpacity(pill, 1.0, 140);
-        zone.MouseLeave += (_, _) => AnimateOpacity(pill, 0.0, 220);
+        zone.MouseEnter += (_, _) =>
+        {
+            pill.Background = hoverBg;
+            pill.BorderBrush = hoverBorder;
+            AnimateOpacity(pill, 1.0, 140);
+        };
+        zone.MouseLeave += (_, _) =>
+        {
+            pill.Background = restingBg;
+            pill.BorderBrush = restingBorder;
+            AnimateOpacity(pill, 0.0, 220);
+        };
         zone.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
@@ -1123,15 +1258,6 @@ internal sealed class PreviewOverlayWindow : Window
 
         return Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
     }
-
-    private static bool HasAlphaFormat(PixelFormat format) =>
-        format == PixelFormats.Bgra32 ||
-        format == PixelFormats.Pbgra32 ||
-        format == PixelFormats.Prgba64 ||
-        format == PixelFormats.Rgba64 ||
-        format == PixelFormats.Rgba128Float ||
-        format == PixelFormats.Prgba128Float ||
-        format == PixelFormats.Indexed8;
 
     private static DrawingBrush CreateSubtleCheckerboardBrush()
     {

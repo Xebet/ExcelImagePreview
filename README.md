@@ -34,7 +34,7 @@ WPS-style double-click full-screen image lightbox preview add-in for desktop Mic
 
 ## Installation
 
-1. Download `ExcelImagePreview-v0.1.0-x64.zip` (for 64-bit Excel, most common) or `ExcelImagePreview-v0.1.0-x86.zip` (for 32-bit Excel) from [Releases](https://github.com/Xebet/ExcelImagePreview/releases).
+1. Download `ExcelImagePreview-v0.1.1-x64.zip` (for 64-bit Excel, most common) or `ExcelImagePreview-v0.1.1-x86.zip` (for 32-bit Excel) from [Releases](https://github.com/Xebet/ExcelImagePreview/releases).
 2. Extract the ZIP to a folder, close all Excel windows, and run `Install-CurrentUser.ps1` (or manually copy and unblock the `.xll`).
 3. Open Excel → **File** → **Options** → **Add-ins** → **Manage: Excel Add-ins** → **Go** → **Browse**, and select `%LocalAppData%\ExcelImagePreview\AddIn\ExcelImagePreview64.xll` (or `ExcelImagePreview32.xll`).
 4. See [INSTALL.txt](INSTALL.txt) for step-by-step instructions and troubleshooting.
@@ -57,7 +57,7 @@ Requirements:
 dotnet restore ExcelImagePreview.sln --configfile NuGet.Config --locked-mode
 dotnet build ExcelImagePreview.sln -c Release --no-restore
 dotnet test ExcelImagePreview.sln -c Release --no-build --no-restore
-./build/Package-Release.ps1 -Version 0.1.0
+./build/Package-Release.ps1 -Version 0.1.1
 ./build/Verify-Release.ps1
 ```
 

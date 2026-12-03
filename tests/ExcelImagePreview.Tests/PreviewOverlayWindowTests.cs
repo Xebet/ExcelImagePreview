@@ -20,19 +20,19 @@ namespace ExcelImagePreview.Tests;
 public sealed class PreviewOverlayWindowTests
 {
     [Fact]
-    public void OverlayWindow_VerifiesDefaultActualSizeOversizedFitNavigationZoomAndEscClose()
+    public void OverlayWindow_VerifiesDefaultSizeOversizedFitNavigationZoomWheelToggleAndEscClose()
     {
         RunOnStaThread(() =>
         {
             var normalBytes = CreateSampleCardPng(520, 360, "Product Photo #1", System.Drawing.Color.FromArgb(42, 92, 178));
             var oversizedBytes = CreateSampleCardPng(3400, 2200, "4K Blueprint", System.Drawing.Color.FromArgb(30, 125, 110));
-            var portraitBytes = CreateSampleCardPng(340, 480, "Portrait Item", System.Drawing.Color.FromArgb(148, 72, 128));
+            var transparentBytes = CreateTransparentBadgePng(340, 480);
 
             var items = new List<PreviewImageItem>
             {
                 new PreviewImageItem("1", "B2", "Sheet1_B2", string.Empty, 2, 2, 10, 10, () => normalBytes),
                 new PreviewImageItem("2", "C5", "Sheet1_C5", string.Empty, 5, 3, 120, 10, () => oversizedBytes),
-                new PreviewImageItem("3", "D8", "Sheet1_D8", string.Empty, 8, 4, 240, 10, () => portraitBytes)
+                new PreviewImageItem("3", "D8", "Sheet1_D8", string.Empty, 8, 4, 240, 10, () => transparentBytes)
             };
 
             using var gallery = new PreviewGallery("Sheet1", items, startIndex: 0);
@@ -50,40 +50,63 @@ public sealed class PreviewOverlayWindowTests
             window.Show();
             WaitForCondition(() => window.IsLoaded && window.PercentageText == "100%" && Math.Abs(window.CurrentZoom - 1.0) < 0.001, 3000);
 
-            // Index 0: normal 520x360 image starts at 100%, left nav inactive, right nav active
+            // Index 0: opaque 520x360 starts at 100%, no checkerboard, left nav inactive, right nav active
             Assert.Equal(0, window.CurrentIndex);
             Assert.Equal("100%", window.PercentageText);
+            Assert.False(window.IsImageCheckerboardActive);
             Assert.False(window.IsLeftNavActive);
             Assert.True(window.IsRightNavActive);
 
-            // Zoom in updates percentage
+            // Toolbar zoom in / out + mouse wheel zoom up / down
             window.InvokeZoomIn();
             Assert.Equal("125%", window.PercentageText);
             window.InvokeZoomOut();
             Assert.Equal("100%", window.PercentageText);
 
-            // Navigate to oversized 3400x2200 image -> auto-fits below 100%, activates both < and >, and is NOT pre-clipped by layout
-            window.InvokeNext();
+            window.SimulateWheelZoom(120, offsetFromCenterX: 60, offsetFromCenterY: -40, anchorCursor: true);
+            Assert.Equal("115%", window.PercentageText);
+            Assert.True(window.CurrentPanX < 0);
+            Assert.True(window.CurrentPanY > 0);
+
+            window.SimulateWheelZoom(-120, offsetFromCenterX: 60, offsetFromCenterY: -40, anchorCursor: true);
+            Assert.Equal("100%", window.PercentageText);
+
+            // Pan drag works without closing preview
+            window.SimulateImagePan(45, -30);
+            Assert.False(closed);
+
+            // Navigate via right proximity nav zone to oversized 3400x2200 image
+            window.SimulateRightNavZoneClick();
             WaitForCondition(() => window.CurrentIndex == 1 && window.CurrentZoom < 0.99, 3000);
             Assert.True(window.IsLeftNavActive);
             Assert.True(window.IsRightNavActive);
-            Assert.True(window.CurrentZoom > 0.1 && window.CurrentZoom < 0.6);
+            var fitZoom = window.CurrentZoom;
+            Assert.True(fitZoom > 0.1 && fitZoom < 0.6);
             var renderedBounds = window.GetRenderedImageBoundsDip();
-            Assert.InRange(renderedBounds.Width, (3400 * window.CurrentZoom) - 10, (3400 * window.CurrentZoom) + 10);
-            Assert.InRange(renderedBounds.Height, (2200 * window.CurrentZoom) - 10, (2200 * window.CurrentZoom) + 10);
+            Assert.InRange(renderedBounds.Width, (3400 * fitZoom) - 10, (3400 * fitZoom) + 10);
+            Assert.InRange(renderedBounds.Height, (2200 * fitZoom) - 10, (2200 * fitZoom) + 10);
 
-            // Navigate to last portrait image -> 100% actual size and right nav disabled
-            window.InvokeNext();
+            // Clicking percentage pill toggles Fit <-> 100% actual size
+            window.InvokeToggleActualOrFit();
+            Assert.Equal("100%", window.PercentageText);
+            window.InvokeToggleActualOrFit();
+            Assert.Equal(ViewportCalculator.FormatPercentage(fitZoom), window.PercentageText);
+
+            // Navigate via right zone to transparent PNG -> 100% actual size + checkerboard active + right nav inactive
+            window.SimulateRightNavZoneClick();
             WaitForCondition(() => window.CurrentIndex == 2 && Math.Abs(window.CurrentZoom - 1.0) < 0.001, 3000);
+            Assert.True(window.IsImageCheckerboardActive);
             Assert.True(window.IsLeftNavActive);
             Assert.False(window.IsRightNavActive);
+
+            // Navigate back via left proximity nav zone
+            window.SimulateLeftNavZoneClick();
+            WaitForCondition(() => window.CurrentIndex == 1 && window.CurrentZoom < 0.99, 3000);
 
             // Optional demo render capture when explicitly requested
             var demoOutPath = Environment.GetEnvironmentVariable("EXCEL_IMAGE_PREVIEW_DEMO_PATH");
             if (!string.IsNullOrWhiteSpace(demoOutPath))
             {
-                window.InvokePrevious();
-                WaitForCondition(() => window.CurrentIndex == 1 && window.CurrentZoom < 0.99, 3000);
                 window.SetNavArrowsVisibleForSnapshot(true);
                 PumpDispatcher(100);
                 RenderWindowWithSimulatedDesktopBackdrop(window, demoOutPath!);
@@ -94,6 +117,82 @@ public sealed class PreviewOverlayWindowTests
             PumpDispatcher(50);
             Assert.True(closed);
         });
+    }
+
+    [Fact]
+    public void OverlayWindow_ClosesOnCloseButtonBackdropClickAndImageDoubleClick()
+    {
+        RunOnStaThread(() =>
+        {
+            var imgBytes = CreateSampleCardPng(320, 240, "Close Test", System.Drawing.Color.SteelBlue);
+
+            // 1. Close button (×)
+            {
+                var items = new List<PreviewImageItem> { new PreviewImageItem("1", "A1", "A1", string.Empty, 1, 1, 0, 0, () => imgBytes) };
+                using var gallery = new PreviewGallery("Sheet1", items, 0);
+                var w = new PreviewOverlayWindow(gallery, new PreviewSettings(), IntPtr.Zero, new Rectangle(0, 0, 1280, 720));
+                var closed = false;
+                w.Closed += (_, _) => closed = true;
+                w.Show();
+                WaitForCondition(() => w.IsLoaded, 2000);
+                Assert.False(w.IsLeftNavActive);
+                Assert.False(w.IsRightNavActive);
+
+                w.InvokeCloseButton();
+                PumpDispatcher(50);
+                Assert.True(closed);
+            }
+
+            // 2. Click empty non-image backdrop
+            {
+                var items = new List<PreviewImageItem> { new PreviewImageItem("1", "A1", "A1", string.Empty, 1, 1, 0, 0, () => imgBytes) };
+                using var gallery = new PreviewGallery("Sheet1", items, 0);
+                var w = new PreviewOverlayWindow(gallery, new PreviewSettings(), IntPtr.Zero, new Rectangle(0, 0, 1280, 720));
+                var closed = false;
+                w.Closed += (_, _) => closed = true;
+                w.Show();
+                WaitForCondition(() => w.IsLoaded, 2000);
+
+                w.SimulateBackdropClick();
+                PumpDispatcher(50);
+                Assert.True(closed);
+            }
+
+            // 3. Double-click preview image again
+            {
+                var items = new List<PreviewImageItem> { new PreviewImageItem("1", "A1", "A1", string.Empty, 1, 1, 0, 0, () => imgBytes) };
+                using var gallery = new PreviewGallery("Sheet1", items, 0);
+                var w = new PreviewOverlayWindow(gallery, new PreviewSettings(), IntPtr.Zero, new Rectangle(0, 0, 1280, 720));
+                var closed = false;
+                w.Closed += (_, _) => closed = true;
+                w.Show();
+                WaitForCondition(() => w.IsLoaded, 2000);
+
+                w.SimulateImageDoubleClick();
+                PumpDispatcher(50);
+                Assert.True(closed);
+            }
+        });
+    }
+
+    [Fact]
+    public void SaveImageBytesToFile_PreservesExactOriginalBytes()
+    {
+        var original = CreateSampleCardPng(180, 120, "Raw Bytes", System.Drawing.Color.Teal);
+        var tempFile = Path.Combine(Path.GetTempPath(), $"ExcelImagePreview_DownloadTest_{Guid.NewGuid():N}.png");
+        try
+        {
+            PreviewOverlayWindow.SaveImageBytesToFile(tempFile, original);
+            var saved = File.ReadAllBytes(tempFile);
+            Assert.Equal(original, saved);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
     }
 
     private static void RenderWindowWithSimulatedDesktopBackdrop(PreviewOverlayWindow window, string outputPath)
@@ -121,7 +220,6 @@ public sealed class PreviewOverlayWindowTests
         using var composed = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(composed))
         {
-            // Subtle simulated Excel spreadsheet grid behind the dimmed preview backdrop
             g.Clear(System.Drawing.Color.FromArgb(245, 246, 248));
             using var headerBrush = new SolidBrush(System.Drawing.Color.FromArgb(33, 115, 70));
             g.FillRectangle(headerBrush, 0, 0, width, 74);
@@ -145,9 +243,10 @@ public sealed class PreviewOverlayWindowTests
 
     private static byte[] CreateSampleCardPng(int width, int height, string title, System.Drawing.Color accent)
     {
-        using var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
         using (var g = Graphics.FromImage(bmp))
         {
+            g.Clear(accent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using var bg = new System.Drawing.Drawing2D.LinearGradientBrush(
                 new Rectangle(0, 0, width, height),
@@ -166,6 +265,22 @@ public sealed class PreviewOverlayWindowTests
             using var textBrush = new SolidBrush(System.Drawing.Color.White);
             var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString($"{title}\n{width} × {height}", font, textBrush, new RectangleF(0, 0, width, height), format);
+        }
+
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static byte[] CreateTransparentBadgePng(int width, int height)
+    {
+        using var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(System.Drawing.Color.FromArgb(148, 72, 128));
+            g.FillEllipse(brush, 20, 40, width - 40, height - 80);
         }
 
         using var ms = new MemoryStream();

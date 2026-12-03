@@ -14,7 +14,7 @@ internal sealed class ExcelEventBridge : IDisposable
     private readonly DoubleClickDecisionEngine _decisionEngine;
     private readonly ExcelHitTester _hitTester;
     private readonly Func<bool> _isPreviewOpen;
-    private readonly Action<ClickTargetRecord> _launchPreview;
+    private readonly Action<ClickTargetRecord, WorkbookSnapshotLease?> _launchPreview;
     private readonly IDiagnosticLog _log;
     private bool _disposed;
 
@@ -24,7 +24,7 @@ internal sealed class ExcelEventBridge : IDisposable
         DoubleClickDecisionEngine decisionEngine,
         ExcelHitTester hitTester,
         Func<bool> isPreviewOpen,
-        Action<ClickTargetRecord> launchPreview,
+        Action<ClickTargetRecord, WorkbookSnapshotLease?> launchPreview,
         IDiagnosticLog? log = null)
     {
         _application = application ?? throw new ArgumentNullException(nameof(application));
@@ -77,7 +77,7 @@ internal sealed class ExcelEventBridge : IDisposable
             }
 
             var nowMs = Environment.TickCount & int.MaxValue;
-            var hit = _hitTester.ProbeEmbeddedRange(
+            var (hit, lease) = _hitTester.ProbeEmbeddedRangeWithLease(
                 workbook,
                 sheet,
                 cell,
@@ -86,13 +86,18 @@ internal sealed class ExcelEventBridge : IDisposable
 
             if (hit is null)
             {
+                lease?.Dispose();
                 return;
             }
 
             cancel = true;
             if (_decisionEngine.TryClaimLaunch(nowMs))
             {
-                _launchPreview(hit);
+                _launchPreview(hit, lease);
+            }
+            else
+            {
+                lease?.Dispose();
             }
         }
         catch (Exception ex)

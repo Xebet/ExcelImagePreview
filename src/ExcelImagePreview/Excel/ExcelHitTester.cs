@@ -26,7 +26,8 @@ internal sealed class ExcelHitTester
         int screenY,
         IntPtr windowHandle,
         bool includeWpsDispImg,
-        long timestampMs)
+        long timestampMs,
+        bool allowUnsavedSnapshot = true)
     {
         try
         {
@@ -51,23 +52,25 @@ internal sealed class ExcelHitTester
 
             if (hit is ExcelInterop.Range range)
             {
-                return ProbeRange(activeWorkbook, activeSheet, range, screenX, screenY, windowHandle, includeWpsDispImg, timestampMs);
-            }
-
-            // Fallback for rare legacy Picture COM wrapper returned by RangeFromPoint
-            if (TryGetDynamicShapeDetails(hit, out int shapeId, out string shapeName, out int shapeType) &&
-                (shapeType == MsoPicture || shapeType == MsoLinkedPicture))
-            {
-                return new ClickTargetRecord(
-                    HitTargetKind.FloatingShape,
-                    activeSheet.Name,
-                    shapeId,
-                    shapeName,
-                    string.Empty,
+                return ProbeRange(
+                    activeWorkbook,
+                    activeSheet,
+                    range,
                     screenX,
                     screenY,
                     windowHandle,
-                    timestampMs);
+                    includeWpsDispImg,
+                    timestampMs,
+                    allowUnsavedSnapshot,
+                    out _);
+            }
+
+            // Excel 365 RangeFromPoint commonly returns Legacy COM objects (Picture, GroupObject, etc.)
+            // that expose a ShapeRange property instead of directly implementing Excel.Shape.
+            var extractedShape = TryExtractShape(hit);
+            if (extractedShape is not null)
+            {
+                return ProbeFloatingShape(activeSheet, extractedShape, screenX, screenY, windowHandle, timestampMs);
             }
 
             return null;
@@ -79,14 +82,25 @@ internal sealed class ExcelHitTester
         }
     }
 
-    internal ClickTargetRecord? ProbeEmbeddedRange(
+    internal (ClickTargetRecord? Hit, WorkbookSnapshotLease? Lease) ProbeEmbeddedRangeWithLease(
         ExcelInterop.Workbook workbook,
         ExcelInterop.Worksheet sheet,
         ExcelInterop.Range range,
         bool includeWpsDispImg,
         long timestampMs)
     {
-        return ProbeRange(workbook, sheet, range, 0, 0, IntPtr.Zero, includeWpsDispImg, timestampMs);
+        var hit = ProbeRange(
+            workbook,
+            sheet,
+            range,
+            0,
+            0,
+            IntPtr.Zero,
+            includeWpsDispImg,
+            timestampMs,
+            allowUnsavedSnapshot: true,
+            out var lease);
+        return (hit, lease);
     }
 
     internal ClickTargetRecord? ProbeCurrentSelection(
@@ -106,7 +120,19 @@ internal sealed class ExcelHitTester
 
             if (selection is ExcelInterop.Range range)
             {
-                return ProbeRange(wb, sheet, range, 0, 0, IntPtr.Zero, includeWpsDispImg, timestampMs);
+                var hit = ProbeRange(
+                    wb,
+                    sheet,
+                    range,
+                    0,
+                    0,
+                    IntPtr.Zero,
+                    includeWpsDispImg,
+                    timestampMs,
+                    allowUnsavedSnapshot: true,
+                    out var lease);
+                lease?.Dispose();
+                return hit;
             }
 
             if (selection is ExcelInterop.Shape shape)
@@ -114,21 +140,10 @@ internal sealed class ExcelHitTester
                 return ProbeFloatingShape(sheet, shape, 0, 0, IntPtr.Zero, timestampMs);
             }
 
-            try
+            var extractedShape = TryExtractShape(selection);
+            if (extractedShape is not null)
             {
-                dynamic dynSel = selection;
-                var shapeRange = dynSel.ShapeRange;
-                if (shapeRange is not null && (int)shapeRange.Count >= 1)
-                {
-                    var first = shapeRange.Item(1) as ExcelInterop.Shape;
-                    if (first is not null)
-                    {
-                        return ProbeFloatingShape(sheet, first, 0, 0, IntPtr.Zero, timestampMs);
-                    }
-                }
-            }
-            catch
-            {
+                return ProbeFloatingShape(sheet, extractedShape, 0, 0, IntPtr.Zero, timestampMs);
             }
 
             return null;
@@ -192,8 +207,11 @@ internal sealed class ExcelHitTester
         int screenY,
         IntPtr windowHandle,
         bool includeWpsDispImg,
-        long timestampMs)
+        long timestampMs,
+        bool allowUnsavedSnapshot,
+        out WorkbookSnapshotLease? lease)
     {
+        lease = null;
         var cell = NormalizeTopLeftCell(rawRange);
         var address = GetA1Address(cell);
         if (string.IsNullOrEmpty(address))
@@ -230,19 +248,41 @@ internal sealed class ExcelHitTester
                 timestampMs);
         }
 
-        if (HasRichDataType(cell) &&
-            _snapshotProvider.IsConfirmedRichImageCell(workbook, sheet.Name, address, includeWpsDispImg))
+        if (HasRichDataType(cell))
         {
-            return new ClickTargetRecord(
-                HitTargetKind.EmbeddedCell,
-                sheet.Name,
-                0,
-                string.Empty,
-                address,
-                screenX,
-                screenY,
-                windowHandle,
-                timestampMs);
+            bool confirmed;
+            if (allowUnsavedSnapshot)
+            {
+                confirmed = _snapshotProvider.AcquireSnapshotAndConfirmRichImageCell(
+                    workbook,
+                    sheet.Name,
+                    address,
+                    includeWpsDispImg,
+                    out lease);
+            }
+            else
+            {
+                _snapshotProvider.TryCheckSavedRichImageCell(
+                    workbook,
+                    sheet.Name,
+                    address,
+                    includeWpsDispImg,
+                    out confirmed);
+            }
+
+            if (confirmed)
+            {
+                return new ClickTargetRecord(
+                    HitTargetKind.EmbeddedCell,
+                    sheet.Name,
+                    0,
+                    string.Empty,
+                    address,
+                    screenX,
+                    screenY,
+                    windowHandle,
+                    timestampMs);
+            }
         }
 
         return null;
@@ -252,13 +292,14 @@ internal sealed class ExcelHitTester
     {
         try
         {
-            var isMerged = range.MergeCells;
+            var firstArea = range.Areas.Count > 1 ? range.Areas[1] : range;
+            var isMerged = firstArea.MergeCells;
             if (isMerged is bool b && b)
             {
-                return (ExcelInterop.Range)range.MergeArea.Cells[1, 1];
+                return (ExcelInterop.Range)firstArea.MergeArea.Cells[1, 1];
             }
 
-            return (ExcelInterop.Range)range.Cells[1, 1];
+            return (ExcelInterop.Range)firstArea.Cells[1, 1];
         }
         catch
         {
@@ -357,27 +398,21 @@ internal sealed class ExcelHitTester
         return null;
     }
 
-    private static bool TryGetDynamicShapeDetails(object obj, out int shapeId, out string shapeName, out int shapeType)
+    private static ExcelInterop.Shape? TryExtractShape(object obj)
     {
-        shapeId = 0;
-        shapeName = string.Empty;
-        shapeType = 0;
         try
         {
             dynamic dyn = obj;
-            if (dyn.ShapeRange is not null)
+            var shapeRange = dyn.ShapeRange;
+            if (shapeRange is not null && (int)shapeRange.Count >= 1)
             {
-                var s = dyn.ShapeRange.Item(1);
-                shapeId = (int)s.ID;
-                shapeName = (string)s.Name;
-                shapeType = (int)s.Type;
-                return true;
+                return shapeRange.Item(1) as ExcelInterop.Shape;
             }
         }
         catch
         {
         }
 
-        return false;
+        return null;
     }
 }
