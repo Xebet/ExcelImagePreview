@@ -1,0 +1,120 @@
+using System;
+using ExcelImagePreview.Diagnostics;
+using ExcelImagePreview.Input;
+using ExcelImagePreview.Settings;
+using ExcelInterop = Microsoft.Office.Interop.Excel;
+
+namespace ExcelImagePreview.Excel;
+
+internal sealed class ExcelEventBridge : IDisposable
+{
+    private readonly ExcelInterop.Application _application;
+    private readonly ExcelInterop.AppEvents_Event _appEvents;
+    private readonly SettingsManager _settings;
+    private readonly DoubleClickDecisionEngine _decisionEngine;
+    private readonly ExcelHitTester _hitTester;
+    private readonly Func<bool> _isPreviewOpen;
+    private readonly Action<ClickTargetRecord> _launchPreview;
+    private readonly IDiagnosticLog _log;
+    private bool _disposed;
+
+    internal ExcelEventBridge(
+        ExcelInterop.Application application,
+        SettingsManager settings,
+        DoubleClickDecisionEngine decisionEngine,
+        ExcelHitTester hitTester,
+        Func<bool> isPreviewOpen,
+        Action<ClickTargetRecord> launchPreview,
+        IDiagnosticLog? log = null)
+    {
+        _application = application ?? throw new ArgumentNullException(nameof(application));
+        _appEvents = (ExcelInterop.AppEvents_Event)application;
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _decisionEngine = decisionEngine ?? throw new ArgumentNullException(nameof(decisionEngine));
+        _hitTester = hitTester ?? throw new ArgumentNullException(nameof(hitTester));
+        _isPreviewOpen = isPreviewOpen ?? throw new ArgumentNullException(nameof(isPreviewOpen));
+        _launchPreview = launchPreview ?? throw new ArgumentNullException(nameof(launchPreview));
+        _log = log ?? NullDiagnosticLog.Instance;
+
+        _appEvents.SheetBeforeDoubleClick += OnSheetBeforeDoubleClick;
+    }
+
+    private void OnSheetBeforeDoubleClick(object sheetObject, ExcelInterop.Range targetRange, ref bool cancel)
+    {
+        if (_disposed || cancel)
+        {
+            return;
+        }
+
+        try
+        {
+            var settings = _settings.Current;
+            if (!settings.Enabled || _isPreviewOpen() || ExcelDoubleClickHook.HasModifierKeys())
+            {
+                return;
+            }
+
+            if (sheetObject is not ExcelInterop.Worksheet sheet)
+            {
+                return;
+            }
+
+            var cell = ExcelHitTester.NormalizeTopLeftCell(targetRange);
+            var formula = ExcelHitTester.GetCellFormula(cell);
+            var isDispImg = settings.IncludeWpsDispImg && OoxmlWorkbookImageExtractor.IsDispImgFormula(formula);
+            var isWebImageFormula = OoxmlWorkbookImageExtractor.IsImageFormula(formula);
+            var hasRichData = !isDispImg && !isWebImageFormula && ExcelHitTester.HasRichDataType(cell);
+
+            if (!isDispImg && !isWebImageFormula && !hasRichData)
+            {
+                return;
+            }
+
+            var workbook = sheet.Parent as ExcelInterop.Workbook ?? _application.ActiveWorkbook;
+            if (workbook is null)
+            {
+                return;
+            }
+
+            var nowMs = Environment.TickCount & int.MaxValue;
+            var hit = _hitTester.ProbeEmbeddedRange(
+                workbook,
+                sheet,
+                cell,
+                settings.IncludeWpsDispImg,
+                nowMs);
+
+            if (hit is null)
+            {
+                return;
+            }
+
+            cancel = true;
+            if (_decisionEngine.TryClaimLaunch(nowMs))
+            {
+                _launchPreview(hit);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Error in SheetBeforeDoubleClick handler.", ex);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        try
+        {
+            _appEvents.SheetBeforeDoubleClick -= OnSheetBeforeDoubleClick;
+        }
+        catch
+        {
+        }
+    }
+}

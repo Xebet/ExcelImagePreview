@@ -1,0 +1,30 @@
+ExcelImagePreview Installation Guide / 安装说明
+================================================
+
+1. Choose the package matching your Excel bitness (not Windows bitness):
+   - 64-bit Excel (most Microsoft 365 / Office 2019+ installs): ExcelImagePreview-v0.1.0-x64.zip
+   - 32-bit Excel: ExcelImagePreview-v0.1.0-x86.zip
+   (Check in Excel: File -> Account -> About Excel)
+
+2. Extract all files from the ZIP into a temporary folder.
+
+3. Close every Excel window.
+
+4. Run Install-CurrentUser.ps1 in PowerShell:
+   powershell -ExecutionPolicy Bypass -File .\Install-CurrentUser.ps1
+
+   The installer verifies SHA256SUMS.txt, removes Mark-of-the-Web (Unblock-File),
+   and copies the XLL to:
+   %LocalAppData%\ExcelImagePreview\AddIn\ExcelImagePreview64.xll (or 32.xll)
+
+5. Enable in Excel:
+   Excel -> File -> Options -> Add-ins -> Manage: Excel Add-ins -> Go -> Browse
+   Select the installed .xll file and click OK.
+
+   中文步骤：
+   Excel -> 文件 -> 选项 -> 加载项 -> 管理：Excel 加载项 -> 转到 -> 浏览
+   选择 %LocalAppData%\ExcelImagePreview\AddIn\ExcelImagePreview64.xll 并确定。
+
+6. Uninstallation:
+   Uncheck ExcelImagePreview in Excel Add-ins, close all Excel windows, then run:
+   powershell -ExecutionPolicy Bypass -File .\Uninstall-CurrentUser.ps1
