@@ -41,6 +41,15 @@ public sealed class ViewportCalculatorTests
     }
 
     [Fact]
+    public void ComputeAvailablePhysicalSize_CompactWindow_UsesProportionalMargins()
+    {
+        // Compact 760x520 Excel window at 100% DPI: horiz=60.8 each side -> 638.4, top=62.4, bottom=108 -> 349.6
+        var (availW, availH) = ViewportCalculator.ComputeAvailablePhysicalSize(760, 520, 1.0, 1.0);
+        Assert.InRange(availW, 630, 645);
+        Assert.InRange(availH, 345, 355);
+    }
+
+    [Fact]
     public void ZoomByWheelDelta_ScalesMultiplicativelyAndClampsBounds()
     {
         var zoomedIn = ViewportCalculator.ZoomByWheelDelta(1.0, 120);

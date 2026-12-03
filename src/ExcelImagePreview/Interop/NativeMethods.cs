@@ -29,6 +29,7 @@ internal static class NativeMethods
     internal const uint SwpNoZOrder = 0x0004;
     internal const uint SwpNoActivate = 0x0010;
     internal const uint SwpShowWindow = 0x0040;
+    internal const int DwmwaExtendedFrameBounds = 9;
 
     internal static readonly IntPtr HwndTopMost = new IntPtr(-1);
 
@@ -37,6 +38,15 @@ internal static class NativeMethods
     {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -104,6 +114,25 @@ internal static class NativeMethods
     internal static extern bool IsWindow(IntPtr windowHandle);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsZoomed(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsIconic(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr windowHandle, out RECT rect);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(
+        IntPtr windowHandle,
+        int attribute,
+        out RECT rect,
+        int sizeInBytes);
+
+    [DllImport("user32.dll")]
     internal static extern uint GetDoubleClickTime();
 
     [DllImport("user32.dll")]
@@ -142,6 +171,57 @@ internal static class NativeMethods
 
     [DllImport("gdi32.dll")]
     private static extern int GetDeviceCaps(IntPtr deviceContext, int index);
+
+    internal static bool TryGetVisibleWindowBounds(IntPtr windowHandle, out Rectangle bounds, out bool isMaximized)
+    {
+        bounds = Rectangle.Empty;
+        isMaximized = false;
+
+        if (windowHandle == IntPtr.Zero || !IsWindow(windowHandle) || IsIconic(windowHandle))
+        {
+            return false;
+        }
+
+        isMaximized = IsZoomed(windowHandle);
+
+        RECT rect;
+        var gotBounds = false;
+        try
+        {
+            gotBounds = DwmGetWindowAttribute(
+                windowHandle,
+                DwmwaExtendedFrameBounds,
+                out rect,
+                Marshal.SizeOf<RECT>()) == 0;
+        }
+        catch (DllNotFoundException)
+        {
+            rect = default;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            rect = default;
+        }
+
+        if (!gotBounds && !GetWindowRect(windowHandle, out rect))
+        {
+            return false;
+        }
+
+        var raw = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        var clampArea = isMaximized
+            ? System.Windows.Forms.Screen.FromHandle(windowHandle).Bounds
+            : System.Windows.Forms.SystemInformation.VirtualScreen;
+
+        var clamped = Rectangle.Intersect(raw, clampArea);
+        if (clamped.Width < 120 || clamped.Height < 120)
+        {
+            return false;
+        }
+
+        bounds = clamped;
+        return true;
+    }
 
     internal static (double ScaleX, double ScaleY) GetMonitorDpiScale(Rectangle monitorBounds)
     {

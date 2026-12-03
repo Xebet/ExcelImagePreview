@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.2] - 2026-12-03
+
+### Changed
+- Constrain the preview overlay and dimmed backdrop strictly inside Excel's visible window bounds by default (`PreviewMonitorMode.ExcelWindow`) using `DwmGetWindowAttribute` (`DWMWA_EXTENDED_FRAME_BOUNDS`), with rounded window corners when non-fullscreen and automatic close if focus leaves to another application; fullscreen `Primary Monitor` and `Active Monitor` remain selectable from the Ribbon.
+- Integrate the interactive zoom percentage indicator (`100%` / `Fit` toggle) directly into the unified bottom-center pill toolbar alongside Zoom In, Zoom Out, Previous, Next, and Download.
+- Scale safe viewport margins and proximity navigation hotzones proportionally inside narrower/shorter windowed Excel frames.
+
 ## [0.1.1] - 2026-12-03
 
 ### Fixed

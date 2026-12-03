@@ -8,7 +8,7 @@ public static class VersionFunction
     {
         var version = typeof(VersionFunction).Assembly.GetName().Version;
         return version is null
-            ? "0.1.1"
+            ? "0.1.2"
             : $"{version.Major}.{version.Minor}.{version.Build}";
     }
 

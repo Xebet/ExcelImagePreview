@@ -13,8 +13,8 @@ WPS-style double-click full-screen image lightbox preview add-in for desktop Mic
   - Microsoft 365 native **Place in Cell** (`_localImage`) and `=IMAGE(...)` formula cells, preventing cell edit mode from opening.
   - WPS-created `=DISPIMG("ID...", 1)` embedded cell images (`xl/cellimages.xml`).
   - Merged-cell aware; ignores normal text cells and non-image rich data (such as Stocks/Geography).
-- **Primary-Screen Full-Screen Lightbox with Dimmed Backdrop**
-  - Opens edge-to-edge on the primary monitor by default (switchable to the active Excel monitor via Ribbon), dimming the background behind the image (`80%` opacity default; `70%` / `80%` / `90%` configurable).
+- **Window-Scoped or Fullscreen Lightbox with Dimmed Backdrop**
+  - Adapts automatically to the Excel window by default: covers the full workspace when maximized and stays strictly inside Excel's window frame when non-fullscreen (switchable to `Primary Monitor` or `Active Monitor` fullscreen in the Ribbon), dimming the worksheet background (`80%` opacity default; `70%` / `80%` / `90%` configurable).
 - **Four Ways to Close**
   - Click the top-right circular `×` button.
   - Press `Esc`.
@@ -23,10 +23,10 @@ WPS-style double-click full-screen image lightbox preview add-in for desktop Mic
 - **Proximity-Revealed Left / Right Navigation (`<` & `>`)**
   - Moving the mouse near the left or right edge smoothly reveals `<` and `>` controls; clicking anywhere inside the edge zone switches to the previous or next visible image on the active worksheet.
 - **Actual Size by Default & Smart Auto-Fit**
-  - Displays normal images at exact `100%` pixel-for-pixel size (`PixelWidth / DPI`), automatically scales oversized images to fit comfortably inside the preview viewport, and shows the live zoom percentage in the bottom-right corner (click the percentage pill to toggle `100%` / `Fit`).
-- **Smooth Zoom, Pan & Minimalist Bottom Toolbar**
+  - Displays normal images at exact `100%` pixel-for-pixel size (`PixelWidth / DPI`) and automatically scales oversized images to fit comfortably inside the preview viewport.
+- **Smooth Zoom, Pan & Unified Minimalist Bottom Toolbar**
   - Scroll mouse wheel to zoom smoothly (`5%`–`1600%`, cursor-anchored when over the image); drag with left mouse button to pan.
-  - Fixed minimalist bottom pill toolbar with crisp icons in order: **Zoom In**, **Zoom Out**, **Previous**, **Next**, **Download Original Image** (saves unmodified raw embedded bytes).
+  - Fixed minimalist bottom pill toolbar integrating crisp icons and live zoom percentage in order: **Zoom In**, **Zoom Out**, **Previous**, **Next**, **Download Original Image** (saves unmodified raw embedded bytes), and **Zoom Percentage (`100%` / click to toggle `100%` ↔ `Fit`)**.
 - **Keyboard Shortcuts**
   - `Esc` Close · `←` / `→` Previous / Next · `+` / `-` Zoom In / Out · `0` Actual Size (`100%`) · `F` Fit to Window · `Ctrl+S` Download Image
 - **Local & Private**
@@ -34,7 +34,7 @@ WPS-style double-click full-screen image lightbox preview add-in for desktop Mic
 
 ## Installation
 
-1. Download `ExcelImagePreview-v0.1.1-x64.zip` (for 64-bit Excel, most common) or `ExcelImagePreview-v0.1.1-x86.zip` (for 32-bit Excel) from [Releases](https://github.com/Xebet/ExcelImagePreview/releases).
+1. Download `ExcelImagePreview-v0.1.2-x64.zip` (for 64-bit Excel, most common) or `ExcelImagePreview-v0.1.2-x86.zip` (for 32-bit Excel) from [Releases](https://github.com/Xebet/ExcelImagePreview/releases).
 2. Extract the ZIP to a folder, close all Excel windows, and run `Install-CurrentUser.ps1` (or manually copy and unblock the `.xll`).
 3. Open Excel → **File** → **Options** → **Add-ins** → **Manage: Excel Add-ins** → **Go** → **Browse**, and select `%LocalAppData%\ExcelImagePreview\AddIn\ExcelImagePreview64.xll` (or `ExcelImagePreview32.xll`).
 4. See [INSTALL.txt](INSTALL.txt) for step-by-step instructions and troubleshooting.
@@ -44,7 +44,7 @@ WPS-style double-click full-screen image lightbox preview add-in for desktop Mic
 Under **Add-ins → Image Preview**, you can:
 - Toggle **Double-Click Preview** on/off.
 - Click **Preview Selected** to launch preview for the currently selected image or image cell.
-- Switch **Preview Monitor** (`Primary Monitor` vs `Active Excel Monitor`).
+- Switch **Preview Area** (`Excel Window` vs `Primary Monitor` vs `Active Monitor`).
 - Adjust **Backdrop Dimming** (`70%`, `80%`, `90%`).
 - Restore defaults, inspect version/architecture (`=ExcelImagePreviewVersion()`), or open the add-in folder.
 
@@ -57,7 +57,7 @@ Requirements:
 dotnet restore ExcelImagePreview.sln --configfile NuGet.Config --locked-mode
 dotnet build ExcelImagePreview.sln -c Release --no-restore
 dotnet test ExcelImagePreview.sln -c Release --no-build --no-restore
-./build/Package-Release.ps1 -Version 0.1.1
+./build/Package-Release.ps1 -Version 0.1.2
 ./build/Verify-Release.ps1
 ```
 

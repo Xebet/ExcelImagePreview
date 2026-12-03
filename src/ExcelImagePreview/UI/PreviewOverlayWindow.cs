@@ -27,11 +27,12 @@ internal sealed class PreviewOverlayWindow : Window
     private readonly PreviewSettings _settings;
     private readonly IntPtr _excelOwnerHwnd;
     private readonly System.Drawing.Rectangle _targetBounds;
+    private readonly bool _isWindowed;
     private readonly Dictionary<int, DecodedImage> _decodedCache = new Dictionary<int, DecodedImage>();
     private readonly LinkedList<int> _lruOrder = new LinkedList<int>();
 
     private readonly Grid _rootGrid;
-    private readonly Grid _backdropGrid;
+    private readonly Border _backdropBorder;
     private readonly Grid _imageStage;
     private readonly Border _imageFrame;
     private readonly Image _imageControl;
@@ -48,14 +49,15 @@ internal sealed class PreviewOverlayWindow : Window
     private readonly Button _closeButton;
 
     private readonly Border _bottomToolbar;
+    private readonly StackPanel _toolbarPanel;
     private readonly Button _zoomInButton;
     private readonly Button _zoomOutButton;
     private readonly Button _prevButton;
     private readonly Button _nextButton;
     private readonly Button _downloadButton;
-
-    private readonly Border _percentagePill;
+    private readonly Button _percentageButton;
     private readonly TextBlock _percentageText;
+
     private readonly Border _toastPill;
     private readonly TextBlock _toastText;
     private readonly DispatcherTimer _toastTimer;
@@ -75,13 +77,17 @@ internal sealed class PreviewOverlayWindow : Window
     private bool _isPanningImage;
     private Point _imageDownPoint;
     private Point _panStartOffset;
+    private bool _hasBeenActivated;
+    private bool _isShowingDialog;
+    private bool _restoreExcelFocusOnClose = true;
     private bool _isClosing;
 
     internal PreviewOverlayWindow(
         PreviewGallery gallery,
         PreviewSettings settings,
         IntPtr excelOwnerHwnd,
-        System.Drawing.Rectangle? overrideBounds = null)
+        System.Drawing.Rectangle? overrideBounds = null,
+        bool? overrideIsWindowed = null)
     {
         _gallery = gallery ?? throw new ArgumentNullException(nameof(gallery));
         _settings = (settings ?? new PreviewSettings()).Clone();
@@ -89,7 +95,20 @@ internal sealed class PreviewOverlayWindow : Window
         _excelOwnerHwnd = excelOwnerHwnd;
         _currentIndex = gallery.StartIndex;
 
-        _targetBounds = overrideBounds ?? ResolveTargetScreenBounds(_settings.MonitorMode, excelOwnerHwnd);
+        if (overrideBounds.HasValue)
+        {
+            _targetBounds = overrideBounds.Value;
+            _isWindowed = overrideIsWindowed ?? false;
+        }
+        else
+        {
+            (_targetBounds, _isWindowed) = ResolveTargetPlacement(_settings.MonitorMode, excelOwnerHwnd);
+            if (overrideIsWindowed.HasValue)
+            {
+                _isWindowed = overrideIsWindowed.Value;
+            }
+        }
+
         var (scaleX, scaleY) = NativeMethods.GetMonitorDpiScale(_targetBounds);
         _dpiScaleX = scaleX;
         _dpiScaleY = scaleY;
@@ -110,6 +129,14 @@ internal sealed class PreviewOverlayWindow : Window
         Width = _targetBounds.Width / _dpiScaleX;
         Height = _targetBounds.Height / _dpiScaleY;
 
+        var isCompactWidth = Width < 760.0;
+        var edgeInset = isCompactWidth ? 16.0 : 24.0;
+        var bottomMargin = isCompactWidth ? 16.0 : 22.0;
+        var navZoneWidth = Math.Max(68.0, Math.Min(160.0, Math.Round(Width * 0.14)));
+        var navTopInset = isCompactWidth ? 64.0 : 80.0;
+        var navBottomInset = isCompactWidth ? 92.0 : 104.0;
+        var cornerRadius = _isWindowed ? 8.0 : 0.0;
+
         _rootGrid = new Grid
         {
             ClipToBounds = true,
@@ -117,14 +144,19 @@ internal sealed class PreviewOverlayWindow : Window
         };
 
         var backdropAlpha = (byte)Math.Round(_settings.BackdropOpacity * 255.0);
-        _backdropGrid = new Grid
+        _backdropBorder = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(backdropAlpha, 0, 0, 0)),
+            CornerRadius = new CornerRadius(cornerRadius),
+            BorderBrush = _isWindowed
+                ? CreateFrozenBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))
+                : Brushes.Transparent,
+            BorderThickness = _isWindowed ? new Thickness(1) : new Thickness(0),
             IsHitTestVisible = true
         };
-        _backdropGrid.MouseLeftButtonDown += OnBackdropMouseLeftButtonDown;
-        _backdropGrid.MouseLeftButtonUp += OnBackdropMouseLeftButtonUp;
-        _rootGrid.Children.Add(_backdropGrid);
+        _backdropBorder.MouseLeftButtonDown += OnBackdropMouseLeftButtonDown;
+        _backdropBorder.MouseLeftButtonUp += OnBackdropMouseLeftButtonUp;
+        _rootGrid.Children.Add(_backdropBorder);
 
         _scaleTransform = new ScaleTransform(1.0, 1.0);
         _translateTransform = new TranslateTransform(0.0, 0.0);
@@ -171,8 +203,8 @@ internal sealed class PreviewOverlayWindow : Window
         _rootGrid.Children.Add(_imageStage);
 
         // Proximity-revealed left (<) and right (>) zones
-        (_leftNavZone, _leftNavPill) = BuildProximityNavZone(isLeft: true);
-        (_rightNavZone, _rightNavPill) = BuildProximityNavZone(isLeft: false);
+        (_leftNavZone, _leftNavPill) = BuildProximityNavZone(isLeft: true, navZoneWidth, edgeInset, navTopInset, navBottomInset);
+        (_rightNavZone, _rightNavPill) = BuildProximityNavZone(isLeft: false, navZoneWidth, edgeInset, navTopInset, navBottomInset);
         _rootGrid.Children.Add(_leftNavZone);
         _rootGrid.Children.Add(_rightNavZone);
 
@@ -188,7 +220,7 @@ internal sealed class PreviewOverlayWindow : Window
         {
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(24, 24, 0, 0),
+            Margin = new Thickness(edgeInset, edgeInset, 0, 0),
             Padding = new Thickness(12, 6, 12, 6),
             CornerRadius = new CornerRadius(14),
             Background = CreateFrozenBrush(Color.FromArgb(0xB3, 0x1C, 0x1D, 0x21)),
@@ -209,11 +241,11 @@ internal sealed class PreviewOverlayWindow : Window
             restingBorderColor: Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF));
         _closeButton.HorizontalAlignment = HorizontalAlignment.Right;
         _closeButton.VerticalAlignment = VerticalAlignment.Top;
-        _closeButton.Margin = new Thickness(0, 22, 24, 0);
+        _closeButton.Margin = new Thickness(0, edgeInset - 2, edgeInset, 0);
         _closeButton.Click += (_, _) => ClosePreview();
         _rootGrid.Children.Add(_closeButton);
 
-        // Bottom-center minimalist toolbar: 放大、缩小、上一张、下一张、下载图片
+        // Bottom-center unified minimalist toolbar: 放大、缩小 | 上一张、下一张 | 下载图片 | 百分比
         _zoomInButton = BuildCircularButton(
             PreviewIcons.CreateZoomInIcon(),
             size: 36,
@@ -249,37 +281,6 @@ internal sealed class PreviewOverlayWindow : Window
             tooltip: "下载图片 (Ctrl+S)");
         _downloadButton.Click += (_, _) => DownloadCurrentImage();
 
-        var toolbarPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        toolbarPanel.Children.Add(_zoomInButton);
-        toolbarPanel.Children.Add(_zoomOutButton);
-        toolbarPanel.Children.Add(BuildToolbarDivider());
-        toolbarPanel.Children.Add(_prevButton);
-        toolbarPanel.Children.Add(_nextButton);
-        toolbarPanel.Children.Add(BuildToolbarDivider());
-        toolbarPanel.Children.Add(_downloadButton);
-
-        _bottomToolbar = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 24),
-            Height = 46,
-            CornerRadius = new CornerRadius(23),
-            Padding = new Thickness(8, 0, 8, 0),
-            Background = CreateFrozenBrush(Color.FromArgb(0xD9, 0x1C, 0x1D, 0x21)),
-            BorderBrush = CreateFrozenBrush(Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF)),
-            BorderThickness = new Thickness(1),
-            Child = toolbarPanel
-        };
-        _bottomToolbar.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        _bottomToolbar.MouseLeftButtonUp += (_, e) => e.Handled = true;
-        _rootGrid.Children.Add(_bottomToolbar);
-
-        // Bottom-right fixed percentage indicator (clickable to toggle 100% / Fit)
         _percentageText = new TextBlock
         {
             Text = "100%",
@@ -287,29 +288,43 @@ internal sealed class PreviewOverlayWindow : Window
             FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"),
             FontSize = 13,
             FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _percentageButton = BuildPercentageToolbarButton(_percentageText);
+        _percentageButton.Click += (_, _) => ToggleActualOrFit();
+
+        _toolbarPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        _percentagePill = new Border
+        _toolbarPanel.Children.Add(_zoomInButton);
+        _toolbarPanel.Children.Add(_zoomOutButton);
+        _toolbarPanel.Children.Add(BuildToolbarDivider());
+        _toolbarPanel.Children.Add(_prevButton);
+        _toolbarPanel.Children.Add(_nextButton);
+        _toolbarPanel.Children.Add(BuildToolbarDivider());
+        _toolbarPanel.Children.Add(_downloadButton);
+        _toolbarPanel.Children.Add(BuildToolbarDivider());
+        _toolbarPanel.Children.Add(_percentageButton);
+
+        _bottomToolbar = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Right,
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 28, 28),
-            Padding = new Thickness(13, 6, 13, 6),
-            CornerRadius = new CornerRadius(14),
-            Background = CreateFrozenBrush(Color.FromArgb(0xCC, 0x1C, 0x1D, 0x21)),
-            BorderBrush = CreateFrozenBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(0, 0, 0, bottomMargin),
+            Height = 46,
+            CornerRadius = new CornerRadius(23),
+            Padding = new Thickness(8, 0, 10, 0),
+            Background = CreateFrozenBrush(Color.FromArgb(0xD9, 0x1C, 0x1D, 0x21)),
+            BorderBrush = CreateFrozenBrush(Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF)),
             BorderThickness = new Thickness(1),
-            Cursor = Cursors.Hand,
-            ToolTip = "点击切换 100% 实际大小 / 适合窗口",
-            Child = _percentageText
+            Child = _toolbarPanel
         };
-        _percentagePill.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            ToggleActualOrFit();
-        };
-        _percentagePill.MouseLeftButtonUp += (_, e) => e.Handled = true;
-        _rootGrid.Children.Add(_percentagePill);
+        _bottomToolbar.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        _bottomToolbar.MouseLeftButtonUp += (_, e) => e.Handled = true;
+        _rootGrid.Children.Add(_bottomToolbar);
 
         // Transient feedback toast above bottom toolbar
         _toastText = new TextBlock
@@ -322,7 +337,7 @@ internal sealed class PreviewOverlayWindow : Window
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 82),
+            Margin = new Thickness(0, 0, 0, bottomMargin + 56.0),
             Padding = new Thickness(14, 7, 14, 7),
             CornerRadius = new CornerRadius(15),
             Background = CreateFrozenBrush(Color.FromArgb(0xE6, 0x1C, 0x1D, 0x21)),
@@ -346,6 +361,9 @@ internal sealed class PreviewOverlayWindow : Window
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnWindowLoaded;
+        SizeChanged += (_, _) => UpdateRootClip();
+        Activated += (_, _) => _hasBeenActivated = true;
+        Deactivated += OnWindowDeactivated;
         PreviewKeyDown += OnWindowPreviewKeyDown;
         PreviewMouseWheel += OnWindowPreviewMouseWheel;
         Closed += OnWindowClosed;
@@ -362,6 +380,13 @@ internal sealed class PreviewOverlayWindow : Window
     internal double CurrentPanX => _panX;
     internal double CurrentPanY => _panY;
     internal bool IsImageCheckerboardActive => _imageFrame.Background is DrawingBrush;
+    internal bool IsWindowedMode => _isWindowed;
+    internal double BackdropCornerRadius => _backdropBorder.CornerRadius.TopLeft;
+    internal bool IsPercentageInsideBottomToolbar =>
+        ReferenceEquals(_percentageButton.Parent, _toolbarPanel) &&
+        ReferenceEquals(_toolbarPanel.Parent, _bottomToolbar);
+
+    internal void SimulateDeactivated() => OnWindowDeactivated(this, EventArgs.Empty);
 
     internal void InvokeZoomIn() => ZoomIn();
     internal void InvokeZoomOut() => ZoomOut();
@@ -556,6 +581,7 @@ internal sealed class PreviewOverlayWindow : Window
             }
         }
 
+        UpdateRootClip();
         AnimateOpacity(_rootGrid, 1.0, 120);
         UpdateNavUiState();
         LoadImageAtIndex(_currentIndex);
@@ -571,6 +597,15 @@ internal sealed class PreviewOverlayWindow : Window
         Focus();
     }
 
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        if (_hasBeenActivated && !_isShowingDialog && !_isClosing)
+        {
+            _restoreExcelFocusOnClose = false;
+            ClosePreview();
+        }
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _toastTimer.Stop();
@@ -579,7 +614,9 @@ internal sealed class PreviewOverlayWindow : Window
         _lruOrder.Clear();
         _gallery.Dispose();
 
-        if (_excelOwnerHwnd != IntPtr.Zero && NativeMethods.IsWindow(_excelOwnerHwnd))
+        if (_restoreExcelFocusOnClose &&
+            _excelOwnerHwnd != IntPtr.Zero &&
+            NativeMethods.IsWindow(_excelOwnerHwnd))
         {
             NativeMethods.SetForegroundWindow(_excelOwnerHwnd);
         }
@@ -1047,6 +1084,7 @@ internal sealed class PreviewOverlayWindow : Window
         };
 
         bool? result;
+        _isShowingDialog = true;
         Topmost = false;
         try
         {
@@ -1055,6 +1093,7 @@ internal sealed class PreviewOverlayWindow : Window
         finally
         {
             Topmost = true;
+            _isShowingDialog = false;
             Activate();
             Focus();
         }
@@ -1103,7 +1142,25 @@ internal sealed class PreviewOverlayWindow : Window
         return (_targetBounds.Width, _targetBounds.Height);
     }
 
-    private (Grid Zone, Border Pill) BuildProximityNavZone(bool isLeft)
+    private void UpdateRootClip()
+    {
+        if (!_isWindowed || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            _rootGrid.Clip = null;
+            return;
+        }
+
+        var clip = new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight), 8, 8);
+        clip.Freeze();
+        _rootGrid.Clip = clip;
+    }
+
+    private (Grid Zone, Border Pill) BuildProximityNavZone(
+        bool isLeft,
+        double zoneWidth,
+        double edgeInset,
+        double topInset,
+        double bottomInset)
     {
         var restingBg = CreateFrozenBrush(Color.FromArgb(0xCC, 0x1C, 0x1D, 0x21));
         var hoverBg = CreateFrozenBrush(Color.FromArgb(0xEE, 0x28, 0x2A, 0x30));
@@ -1117,7 +1174,7 @@ internal sealed class PreviewOverlayWindow : Window
             CornerRadius = new CornerRadius(24),
             HorizontalAlignment = isLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = isLeft ? new Thickness(28, 0, 0, 0) : new Thickness(0, 0, 28, 0),
+            Margin = isLeft ? new Thickness(edgeInset, 0, 0, 0) : new Thickness(0, 0, edgeInset, 0),
             Background = restingBg,
             BorderBrush = restingBorder,
             BorderThickness = new Thickness(1),
@@ -1127,10 +1184,10 @@ internal sealed class PreviewOverlayWindow : Window
 
         var zone = new Grid
         {
-            Width = 180,
+            Width = zoneWidth,
             HorizontalAlignment = isLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Stretch,
-            Margin = new Thickness(0, 80, 0, 110),
+            Margin = new Thickness(0, topInset, 0, bottomInset),
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand
         };
@@ -1163,6 +1220,48 @@ internal sealed class PreviewOverlayWindow : Window
         zone.MouseLeftButtonUp += (_, e) => e.Handled = true;
 
         return (zone, pill);
+    }
+
+    private static Button BuildPercentageToolbarButton(TextBlock labelText)
+    {
+        var hoverBrush = CreateFrozenBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+        var pressedBrush = CreateFrozenBrush(Color.FromArgb(0x46, 0xFF, 0xFF, 0xFF));
+
+        var template = new ControlTemplate(typeof(Button));
+        var borderFactory = new FrameworkElementFactory(typeof(Border), "chrome");
+        borderFactory.SetValue(Border.HeightProperty, 34.0);
+        borderFactory.SetValue(Border.MinWidthProperty, 54.0);
+        borderFactory.SetValue(Border.PaddingProperty, new Thickness(10, 0, 10, 0));
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(17));
+        borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+
+        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenterFactory.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenterFactory.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        borderFactory.AppendChild(presenterFactory);
+        template.VisualTree = borderFactory;
+
+        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, hoverBrush, "chrome"));
+        template.Triggers.Add(hoverTrigger);
+
+        var pressedTrigger = new Trigger { Property = System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Value = true };
+        pressedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, pressedBrush, "chrome"));
+        template.Triggers.Add(pressedTrigger);
+
+        return new Button
+        {
+            Height = 34,
+            MinWidth = 54,
+            Margin = new Thickness(2, 0, 2, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = "点击切换 100% 实际大小 / 适合窗口",
+            Focusable = false,
+            Content = labelText,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Template = template
+        };
     }
 
     private static Button BuildCircularButton(
@@ -1243,20 +1342,28 @@ internal sealed class PreviewOverlayWindow : Window
         Background = CreateFrozenBrush(Color.FromArgb(0x2B, 0xFF, 0xFF, 0xFF))
     };
 
-    private static System.Drawing.Rectangle ResolveTargetScreenBounds(PreviewMonitorMode mode, IntPtr excelHwnd)
+    private static (System.Drawing.Rectangle Bounds, bool IsWindowed) ResolveTargetPlacement(
+        PreviewMonitorMode mode,
+        IntPtr excelHwnd)
     {
-        if (mode == PreviewMonitorMode.ActiveExcel && excelHwnd != IntPtr.Zero)
+        if (mode == PreviewMonitorMode.ExcelWindow &&
+            NativeMethods.TryGetVisibleWindowBounds(excelHwnd, out var excelBounds, out var isMaximized))
+        {
+            return (excelBounds, !isMaximized);
+        }
+
+        if (mode != PreviewMonitorMode.PrimaryScreen && excelHwnd != IntPtr.Zero)
         {
             try
             {
-                return Forms.Screen.FromHandle(excelHwnd).Bounds;
+                return (Forms.Screen.FromHandle(excelHwnd).Bounds, false);
             }
             catch
             {
             }
         }
 
-        return Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+        return (Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080), false);
     }
 
     private static DrawingBrush CreateSubtleCheckerboardBrush()

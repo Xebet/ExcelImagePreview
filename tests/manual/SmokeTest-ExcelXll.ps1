@@ -102,7 +102,7 @@ try {
     Write-Output "PASS RegisterXLL loaded: $xllPath (Excel PID=$excelPid)"
 
     $version = $excel.Run('ExcelImagePreviewVersion')
-    Assert-True ($version -eq '0.1.1') "Expected ExcelImagePreviewVersion() == '0.1.1', got '$version'"
+    Assert-True ($version -eq '0.1.2') "Expected ExcelImagePreviewVersion() == '0.1.2', got '$version'"
     Write-Output "PASS ExcelImagePreviewVersion() == $version"
 
     $excel7Hwnd = [IntPtr]::Zero
@@ -250,6 +250,23 @@ try {
     $hitB2SavedLight = $probeMethod.Invoke($hitTester, @($rawExcel, $ptB2[0], $ptB2[1], $excel7Hwnd, $true, [long]5000, $false))
     Assert-True ($null -ne $hitB2SavedLight -and (Get-InternalProp $hitB2SavedLight 'CellAddress') -eq 'B2') "Saved workbook Click-1 cache failed for B2"
     Write-Output "PASS Saved .xlsx Click-1 probe verified B2 via direct OOXML cache (zero SaveCopyAs)"
+
+    # Live Win32 DWM Excel window bounds check (windowed vs maximized)
+    $nativeType = $asm.GetType('ExcelImagePreview.Interop.NativeMethods')
+    $boundsMethod = $nativeType.GetMethod('TryGetVisibleWindowBounds', [System.Reflection.BindingFlags]'Static,NonPublic')
+    $outBounds = [System.Drawing.Rectangle]::Empty
+    $outMax = $false
+    $args1 = @([IntPtr]$excel.Hwnd, $outBounds, $outMax)
+    $okWin = $boundsMethod.Invoke($null, $args1)
+    Assert-True ($okWin -and (-not $args1[2]) -and $args1[1].Width -gt 800 -and $args1[1].Width -lt 1600) "Windowed bounds mismatch: $($args1[1]) Max=$($args1[2])"
+    Write-Output "PASS Live Excel windowed bounds via DwmGetWindowAttribute: $($args1[1]) (Maximized=$($args1[2]))"
+
+    $excel.WindowState = -4137 # xlMaximized
+    Start-Sleep -Milliseconds 250
+    $args2 = @([IntPtr]$excel.Hwnd, $outBounds, $outMax)
+    $okMax = $boundsMethod.Invoke($null, $args2)
+    Assert-True ($okMax -and $args2[2] -and $args2[1].Width -gt $args1[1].Width) "Maximized bounds mismatch: $($args2[1]) Max=$($args2[2])"
+    Write-Output "PASS Live Excel maximized bounds via DwmGetWindowAttribute: $($args2[1]) (Maximized=$($args2[2]))"
 }
 finally {
     if ($null -ne $workbook) { try { $workbook.Close($false) } catch {} }

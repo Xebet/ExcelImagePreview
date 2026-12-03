@@ -22,8 +22,15 @@ internal static class ViewportCalculator
         var safeDpiX = dpiScaleX > 0.1 ? dpiScaleX : 1.0;
         var safeDpiY = dpiScaleY > 0.1 ? dpiScaleY : 1.0;
 
-        var availW = Math.Max(64.0, screenPhysicalWidth - (HorizontalMarginDipEachSide * 2.0 * safeDpiX));
-        var availH = Math.Max(64.0, screenPhysicalHeight - ((TopMarginDip + BottomToolbarClearanceDip) * safeDpiY));
+        var dipWidth = screenPhysicalWidth / safeDpiX;
+        var dipHeight = screenPhysicalHeight / safeDpiY;
+
+        var effectiveHorizMarginDip = Math.Min(HorizontalMarginDipEachSide, dipWidth * 0.08);
+        var effectiveTopMarginDip = Math.Min(TopMarginDip, dipHeight * 0.12);
+        var effectiveBottomClearanceDip = Math.Min(BottomToolbarClearanceDip, dipHeight * 0.22);
+
+        var availW = Math.Max(64.0, screenPhysicalWidth - (effectiveHorizMarginDip * 2.0 * safeDpiX));
+        var availH = Math.Max(64.0, screenPhysicalHeight - ((effectiveTopMarginDip + effectiveBottomClearanceDip) * safeDpiY));
         return (availW, availH);
     }
 

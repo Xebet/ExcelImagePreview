@@ -4,6 +4,7 @@ using ExcelDna.Integration;
 using ExcelImagePreview.Diagnostics;
 using ExcelImagePreview.Excel;
 using ExcelImagePreview.Input;
+using ExcelImagePreview.Interop;
 using ExcelImagePreview.Settings;
 using ExcelImagePreview.UI;
 using ExcelInterop = Microsoft.Office.Interop.Excel;
@@ -273,16 +274,45 @@ internal static class AppServices
                 return;
             }
 
-            var excelHwnd = IntPtr.Zero;
+            var excelHwnd = ResolveTargetExcelWindowHandle(app, target.WindowHandle);
+            _previewHostThread.ShowGallery(gallery, settings, excelHwnd);
+        }
+
+        private static IntPtr ResolveTargetExcelWindowHandle(ExcelInterop.Application app, IntPtr hookWindowHandle)
+        {
+            if (hookWindowHandle != IntPtr.Zero)
+            {
+                var root = NativeMethods.GetAncestor(hookWindowHandle, NativeMethods.GaRoot);
+                if (root != IntPtr.Zero && NativeMethods.IsWindow(root))
+                {
+                    return root;
+                }
+            }
+
             try
             {
-                excelHwnd = new IntPtr(app.Hwnd);
+                var activeWindow = app.ActiveWindow;
+                if (activeWindow is not null)
+                {
+                    var activeHwnd = new IntPtr(activeWindow.Hwnd);
+                    if (activeHwnd != IntPtr.Zero && NativeMethods.IsWindow(activeHwnd))
+                    {
+                        return activeHwnd;
+                    }
+                }
             }
             catch
             {
             }
 
-            _previewHostThread.ShowGallery(gallery, settings, excelHwnd);
+            try
+            {
+                return new IntPtr(app.Hwnd);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
         }
 
         public void Dispose()

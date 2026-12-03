@@ -33,11 +33,12 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
                   screentip='Preview the currently selected floating or in-cell image'
                   onAction='OnPreviewSelected'/>
           <dropDown id='ExcelImagePreview.Monitor'
-                    label='Preview Monitor'
+                    label='Preview Area'
                     getSelectedItemIndex='GetSelectedMonitorIndex'
                     onAction='OnMonitorChanged'>
-            <item id='ExcelImagePreview.MonitorPrimary' label='Primary Monitor (主屏)'/>
-            <item id='ExcelImagePreview.MonitorActive' label='Active Excel Monitor (当前屏)'/>
+            <item id='ExcelImagePreview.AreaWindow' label='Excel Window (Excel 窗口内)'/>
+            <item id='ExcelImagePreview.AreaPrimary' label='Primary Monitor (主屏全屏)'/>
+            <item id='ExcelImagePreview.AreaActive' label='Active Monitor (当前屏全屏)'/>
           </dropDown>
           <dropDown id='ExcelImagePreview.Opacity'
                     label='Backdrop Dimming'
@@ -70,7 +71,12 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
     public bool GetEnabled(IRibbonControl control) => AppServices.Settings.Current.Enabled;
 
     public int GetSelectedMonitorIndex(IRibbonControl control) =>
-        AppServices.Settings.Current.MonitorMode == PreviewMonitorMode.ActiveExcel ? 1 : 0;
+        AppServices.Settings.Current.MonitorMode switch
+        {
+            PreviewMonitorMode.PrimaryScreen => 1,
+            PreviewMonitorMode.ActiveScreen => 2,
+            _ => 0
+        };
 
     public int GetSelectedOpacityIndex(IRibbonControl control)
     {
@@ -98,9 +104,12 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnMonitorChanged(IRibbonControl control, string selectedId, int selectedIndex)
     {
-        var mode = selectedIndex == 1
-            ? PreviewMonitorMode.ActiveExcel
-            : PreviewMonitorMode.Primary;
+        var mode = selectedIndex switch
+        {
+            1 => PreviewMonitorMode.PrimaryScreen,
+            2 => PreviewMonitorMode.ActiveScreen,
+            _ => PreviewMonitorMode.ExcelWindow
+        };
         Update(settings => settings.MonitorMode = mode);
     }
 
@@ -124,13 +133,16 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
     {
         var settings = AppServices.Settings.Current;
         var opacityPercent = (int)Math.Round(settings.BackdropOpacity * 100);
-        var monitorLabel = settings.MonitorMode == PreviewMonitorMode.Primary
-            ? "Primary Monitor (主屏)"
-            : "Active Excel Monitor (当前屏)";
+        var monitorLabel = settings.MonitorMode switch
+        {
+            PreviewMonitorMode.PrimaryScreen => "Primary Monitor (主屏全屏)",
+            PreviewMonitorMode.ActiveScreen => "Active Monitor (当前屏全屏)",
+            _ => "Excel Window (Excel 窗口内)"
+        };
 
         var message = string.Format(
             CultureInfo.CurrentCulture,
-            "ExcelImagePreview {1}{0}{0}Status: {2}{0}Enabled: {3}{0}Monitor: {4}{0}Backdrop Dimming: {5}%{0}Excel: {6}-bit{0}Loaded XLL: {7}{0}{0}All processing is local. No network access, telemetry, or workbook upload.",
+            "ExcelImagePreview {1}{0}{0}Status: {2}{0}Enabled: {3}{0}Preview Area: {4}{0}Backdrop Dimming: {5}%{0}Excel: {6}-bit{0}Loaded XLL: {7}{0}{0}All processing is local. No network access, telemetry, or workbook upload.",
             Environment.NewLine,
             VersionFunction.Version(),
             AppServices.Status,

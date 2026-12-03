@@ -5,8 +5,9 @@ namespace ExcelImagePreview.Settings;
 
 internal enum PreviewMonitorMode
 {
-    Primary = 0,
-    ActiveExcel = 1
+    ExcelWindow = 0,
+    PrimaryScreen = 1,
+    ActiveScreen = 2
 }
 
 [DataContract]
@@ -18,7 +19,7 @@ internal sealed class PreviewSettings
     public bool Enabled { get; set; } = true;
 
     [DataMember(Order = 2)]
-    public PreviewMonitorMode MonitorMode { get; set; } = PreviewMonitorMode.Primary;
+    public PreviewMonitorMode MonitorMode { get; set; } = PreviewMonitorMode.ExcelWindow;
 
     [DataMember(Order = 3)]
     public double BackdropOpacity { get; set; } = 0.80;
@@ -38,7 +39,7 @@ internal sealed class PreviewSettings
     {
         if (!Enum.IsDefined(typeof(PreviewMonitorMode), MonitorMode))
         {
-            MonitorMode = PreviewMonitorMode.Primary;
+            MonitorMode = PreviewMonitorMode.ExcelWindow;
         }
 
         var nearest = AllowedBackdropOpacities[1];

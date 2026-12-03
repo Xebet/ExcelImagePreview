@@ -3,7 +3,7 @@
     <TargetFramework>net48</TargetFramework>
     <AssemblyName>ExcelImagePreview</AssemblyName>
     <RootNamespace>ExcelImagePreview</RootNamespace>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>Xebet and contributors</Authors>
     <Description>WPS-style double-click full-screen image lightbox preview add-in for Microsoft Excel (supports both embedded in-cell and floating images).</Description>
     <Copyright>Copyright (c) 2026 Xebet and contributors</Copyright>

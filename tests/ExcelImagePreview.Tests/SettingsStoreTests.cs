@@ -18,20 +18,20 @@ public sealed class SettingsStoreTests
             var store = new JsonSettingsStore(settingsFile);
             var defaults = store.Load();
             Assert.True(defaults.Enabled);
-            Assert.Equal(PreviewMonitorMode.Primary, defaults.MonitorMode);
+            Assert.Equal(PreviewMonitorMode.ExcelWindow, defaults.MonitorMode);
             Assert.Equal(0.80, defaults.BackdropOpacity);
 
             var manager = new SettingsManager(store);
             manager.Update(s =>
             {
                 s.Enabled = false;
-                s.MonitorMode = PreviewMonitorMode.ActiveExcel;
+                s.MonitorMode = PreviewMonitorMode.ActiveScreen;
                 s.BackdropOpacity = 0.90;
             });
 
             var reloaded = new JsonSettingsStore(settingsFile).Load();
             Assert.False(reloaded.Enabled);
-            Assert.Equal(PreviewMonitorMode.ActiveExcel, reloaded.MonitorMode);
+            Assert.Equal(PreviewMonitorMode.ActiveScreen, reloaded.MonitorMode);
             Assert.Equal(0.90, reloaded.BackdropOpacity);
 
             File.WriteAllText(settingsFile, "{ not-valid-json");
