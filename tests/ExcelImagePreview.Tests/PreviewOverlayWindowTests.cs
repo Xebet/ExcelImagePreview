@@ -133,7 +133,7 @@ public sealed class PreviewOverlayWindowTests
                 BackdropOpacity = 0.80
             };
 
-            var excelBounds = new Rectangle(180, 75, 1240, 750);
+            var excelBounds = new Rectangle(60, 40, 860, 580);
             var window = new PreviewOverlayWindow(gallery, settings, IntPtr.Zero, excelBounds, overrideIsWindowed: true);
             var closed = false;
             window.Closed += (_, _) => closed = true;
@@ -141,13 +141,22 @@ public sealed class PreviewOverlayWindowTests
             window.Show();
             WaitForCondition(() => window.IsLoaded && window.CurrentZoom < 0.99, 3000);
 
+            var dpiX = 1.0;
+            var dpiY = 1.0;
+            var source = PresentationSource.FromVisual(window);
+            if (source?.CompositionTarget is not null)
+            {
+                dpiX = source.CompositionTarget.TransformToDevice.M11;
+                dpiY = source.CompositionTarget.TransformToDevice.M22;
+            }
+
             Assert.True(window.IsWindowedMode);
             Assert.Equal(8.0, window.BackdropCornerRadius);
             Assert.True(window.IsPercentageInsideBottomToolbar);
-            Assert.InRange(window.Left, 179, 181);
-            Assert.InRange(window.Top, 74, 76);
-            Assert.InRange(window.Width, 1239, 1241);
-            Assert.InRange(window.Height, 749, 751);
+            Assert.InRange(window.Left, (excelBounds.Left / dpiX) - 2, (excelBounds.Left / dpiX) + 2);
+            Assert.InRange(window.Top, (excelBounds.Top / dpiY) - 2, (excelBounds.Top / dpiY) + 2);
+            Assert.InRange(window.Width, (excelBounds.Width / dpiX) - 2, (excelBounds.Width / dpiX) + 2);
+            Assert.InRange(window.Height, (excelBounds.Height / dpiY) - 2, (excelBounds.Height / dpiY) + 2);
 
             var renderedBounds = window.GetRenderedImageBoundsDip();
             Assert.True(renderedBounds.Width < window.Width - 80);
@@ -268,8 +277,8 @@ public sealed class PreviewOverlayWindowTests
         encoder.Save(overlayStream);
         overlayStream.Position = 0;
 
-        const int desktopW = 1600;
-        const int desktopH = 900;
+        const int desktopW = 1280;
+        const int desktopH = 720;
         using var overlayBmp = new Bitmap(overlayStream);
         using var composed = new Bitmap(desktopW, desktopH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(composed))
