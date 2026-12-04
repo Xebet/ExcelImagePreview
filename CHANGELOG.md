@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.3] - 2026-12-04
+
+### Fixed
+- Override `ExcelRibbon.OnBeginShutdown` and `OnDisconnection` (`IDTExtensibility2`) and add `AppDomain` `DomainUnload`/`ProcessExit` safety-net handlers so the Win32 `WH_MOUSE` hook, COM `SheetBeforeDoubleClick` sink, and background WPF UI dispatcher thread tear down cleanly when Excel exits—preventing CLR teardown `0xC0020001` crashes, zombie `EXCEL.EXE` processes, and Windows/Office auto-recovery restarts after closing all Excel windows.
+- Automatically shut down the WPF preview STA dispatcher whenever a preview window closes so no idle WPF thread lingers inside `EXCEL.EXE` between previews.
+- Guard Ribbon callbacks, macro queue callbacks, and `WH_MOUSE` hook callbacks against post-shutdown re-entry, and ensure `PreviewHostThread` dispatcher startup cannot hit `ObjectDisposedException` under concurrent initialization/disposal.
+- Switch internal click/launch debounce timestamps to monotonic 64-bit `GetTickCount64()` with explicit first-event state flags to avoid 32-bit `Environment.TickCount` 24.85-day wraparound bugs.
+- Handle `Alt+F4` cleanly in `PreviewOverlayWindow`, avoid re-activating a closing overlay after dismissing the Save File dialog, and guard background decode/prefetch continuations during window close/dispatcher shutdown.
+- Avoid redundant full-sheet OOXML XML parses when populating the saved rich-image cell probe cache in `WorkbookSnapshotProvider`, and tighten `=IMAGE(...)` formula regex delimiter matching.
+
 ## [0.1.2] - 2026-12-03
 
 ### Changed

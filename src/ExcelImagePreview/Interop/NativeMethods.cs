@@ -80,6 +80,11 @@ internal static class NativeMethods
     [DllImport("kernel32.dll")]
     internal static extern uint GetCurrentThreadId();
 
+    [DllImport("kernel32.dll")]
+    private static extern ulong GetTickCount64();
+
+    internal static long GetMonotonicTimestampMs() => unchecked((long)GetTickCount64());
+
     [DllImport("user32.dll")]
     internal static extern IntPtr GetForegroundWindow();
 

@@ -38,8 +38,10 @@ internal sealed class DoubleClickDecisionEngine
     private long _downTimestampMs;
 
     private long _lastProbeRequestSeq;
-    private long _swallowedDblClkAtMs = -10_000;
-    private long _lastLaunchAtMs = -10_000;
+    private bool _hasSwallowedDblClk;
+    private long _swallowedDblClkAtMs;
+    private bool _hasLastLaunch;
+    private long _lastLaunchAtMs;
     private ClickTargetRecord? _cachedHit;
 
     internal void Reset()
@@ -79,7 +81,7 @@ internal sealed class DoubleClickDecisionEngine
             var downWindow = _downWindow;
             _hasPendingDown = false;
 
-            if (timestampMs - _swallowedDblClkAtMs <= SwallowedUpSuppressMs)
+            if (_hasSwallowedDblClk && IsWithinWindow(timestampMs, _swallowedDblClkAtMs, SwallowedUpSuppressMs))
             {
                 return 0;
             }
@@ -146,7 +148,7 @@ internal sealed class DoubleClickDecisionEngine
                 return new DoubleClickDecision(DoubleClickAction.PassThrough, null);
             }
 
-            if (timestampMs - _lastLaunchAtMs <= LaunchDedupeMs)
+            if (_hasLastLaunch && IsWithinWindow(timestampMs, _lastLaunchAtMs, LaunchDedupeMs))
             {
                 return new DoubleClickDecision(DoubleClickAction.SwallowOnly, null);
             }
@@ -159,11 +161,13 @@ internal sealed class DoubleClickDecisionEngine
             if (cached is not null &&
                 cached.Kind != HitTargetKind.None &&
                 cached.WindowHandle == windowHandle &&
-                timestampMs - cached.TimestampMs <= maxAgeMs &&
+                IsWithinWindow(timestampMs, cached.TimestampMs, maxAgeMs) &&
                 Math.Abs(screenX - cached.ScreenX) <= tolX &&
                 Math.Abs(screenY - cached.ScreenY) <= tolY)
             {
+                _hasSwallowedDblClk = true;
                 _swallowedDblClkAtMs = timestampMs;
+                _hasLastLaunch = true;
                 _lastLaunchAtMs = timestampMs;
                 _cachedHit = null;
                 return new DoubleClickDecision(DoubleClickAction.SwallowAndLaunchCached, cached);
@@ -177,13 +181,20 @@ internal sealed class DoubleClickDecisionEngine
     {
         lock (_sync)
         {
-            if (timestampMs - _lastLaunchAtMs <= LaunchDedupeMs)
+            if (_hasLastLaunch && IsWithinWindow(timestampMs, _lastLaunchAtMs, LaunchDedupeMs))
             {
                 return false;
             }
 
+            _hasLastLaunch = true;
             _lastLaunchAtMs = timestampMs;
             return true;
         }
+    }
+
+    private static bool IsWithinWindow(long nowMs, long previousMs, long windowMs)
+    {
+        var elapsed = nowMs - previousMs;
+        return elapsed >= 0 && elapsed <= windowMs;
     }
 }

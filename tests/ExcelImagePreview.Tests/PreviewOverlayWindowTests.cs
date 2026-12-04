@@ -230,6 +230,40 @@ public sealed class PreviewOverlayWindowTests
                 PumpDispatcher(50);
                 Assert.True(closed);
             }
+
+            // 4. Alt+F4 and unhandled key behavior
+            {
+                var items = new List<PreviewImageItem> { new PreviewImageItem("1", "A1", "A1", string.Empty, 1, 1, 0, 0, () => imgBytes) };
+                using var gallery = new PreviewGallery("Sheet1", items, 0);
+                var w = new PreviewOverlayWindow(gallery, new PreviewSettings(), IntPtr.Zero, new Rectangle(0, 0, 1280, 720));
+                var closed = false;
+                w.Closed += (_, _) => closed = true;
+                w.Show();
+                WaitForCondition(() => w.IsLoaded, 2000);
+
+                Assert.False(w.HandleKeyInput(Key.A));
+                Assert.False(w.HandleKeyInput(Key.Tab));
+                Assert.False(closed);
+
+                Assert.True(w.HandleKeyInput(Key.System, ModifierKeys.Alt, Key.F4));
+                PumpDispatcher(50);
+                Assert.True(closed);
+            }
+
+            // 5. CloseForHostShutdown closes cleanly without activating or throwing
+            {
+                var items = new List<PreviewImageItem> { new PreviewImageItem("1", "A1", "A1", string.Empty, 1, 1, 0, 0, () => imgBytes) };
+                using var gallery = new PreviewGallery("Sheet1", items, 0);
+                var w = new PreviewOverlayWindow(gallery, new PreviewSettings(), IntPtr.Zero, new Rectangle(0, 0, 1280, 720));
+                var closed = false;
+                w.Closed += (_, _) => closed = true;
+                w.Show();
+                WaitForCondition(() => w.IsLoaded, 2000);
+
+                w.CloseForHostShutdown();
+                PumpDispatcher(50);
+                Assert.True(closed);
+            }
         });
     }
 

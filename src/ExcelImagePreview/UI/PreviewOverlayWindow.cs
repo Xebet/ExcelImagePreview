@@ -80,7 +80,7 @@ internal sealed class PreviewOverlayWindow : Window
     private bool _hasBeenActivated;
     private bool _isShowingDialog;
     private bool _restoreExcelFocusOnClose = true;
-    private bool _isClosing;
+    private volatile bool _isClosing;
 
     internal PreviewOverlayWindow(
         PreviewGallery gallery,
@@ -518,38 +518,47 @@ internal sealed class PreviewOverlayWindow : Window
         }
     }
 
-    internal void HandleKeyInput(Key key, ModifierKeys modifiers = ModifierKeys.None)
+    internal bool HandleKeyInput(Key key, ModifierKeys modifiers = ModifierKeys.None, Key systemKey = Key.None)
     {
         switch (key)
         {
+            case Key.System when systemKey == Key.F4:
             case Key.Escape:
                 ClosePreview();
-                break;
+                return true;
             case Key.Left:
                 NavigatePrevious();
-                break;
+                return true;
             case Key.Right:
                 NavigateNext();
-                break;
+                return true;
             case Key.Add:
             case Key.OemPlus:
                 ZoomIn();
-                break;
+                return true;
             case Key.Subtract:
             case Key.OemMinus:
                 ZoomOut();
-                break;
+                return true;
             case Key.D0:
             case Key.NumPad0:
                 SetZoomActualSize();
-                break;
+                return true;
             case Key.F:
                 SetZoomFitWindow();
-                break;
+                return true;
             case Key.S when (modifiers & ModifierKeys.Control) == ModifierKeys.Control:
                 DownloadCurrentImage();
-                break;
+                return true;
+            default:
+                return false;
         }
+    }
+
+    internal void CloseForHostShutdown()
+    {
+        _restoreExcelFocusOnClose = false;
+        ClosePreview();
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -624,8 +633,10 @@ internal sealed class PreviewOverlayWindow : Window
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        HandleKeyInput(e.Key, Keyboard.Modifiers);
-        e.Handled = true;
+        if (HandleKeyInput(e.Key, Keyboard.Modifiers, e.SystemKey))
+        {
+            e.Handled = true;
+        }
     }
 
     private void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -783,26 +794,42 @@ internal sealed class PreviewOverlayWindow : Window
 
         Task.Run(() =>
         {
-            var decoded = DecodeItem(item);
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (_isClosing || Dispatcher.HasShutdownStarted)
             {
-                if (_isClosing || generation != Volatile.Read(ref _loadGeneration))
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (decoded is null)
-                {
-                    _currentDecoded = null;
-                    _imageControl.Source = null;
-                    ShowToast("无法解码此图片");
-                    return;
-                }
+            var decoded = DecodeItem(item);
+            if (_isClosing || Dispatcher.HasShutdownStarted)
+            {
+                return;
+            }
 
-                StoreInCache(index, decoded);
-                DisplayDecodedImage(decoded);
-                PrefetchAdjacent(index);
-            }));
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_isClosing || generation != Volatile.Read(ref _loadGeneration))
+                    {
+                        return;
+                    }
+
+                    if (decoded is null)
+                    {
+                        _currentDecoded = null;
+                        _imageControl.Source = null;
+                        ShowToast("无法解码此图片");
+                        return;
+                    }
+
+                    StoreInCache(index, decoded);
+                    DisplayDecodedImage(decoded);
+                    PrefetchAdjacent(index);
+                }));
+            }
+            catch
+            {
+            }
         });
     }
 
@@ -854,19 +881,30 @@ internal sealed class PreviewOverlayWindow : Window
         var item = _gallery.Items[index];
         Task.Run(() =>
         {
-            var decoded = DecodeItem(item);
-            if (decoded is null)
+            if (_isClosing || Dispatcher.HasShutdownStarted)
             {
                 return;
             }
 
-            Dispatcher.BeginInvoke(new Action(() =>
+            var decoded = DecodeItem(item);
+            if (decoded is null || _isClosing || Dispatcher.HasShutdownStarted)
             {
-                if (!_isClosing)
+                return;
+            }
+
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    StoreInCache(index, decoded);
-                }
-            }));
+                    if (!_isClosing)
+                    {
+                        StoreInCache(index, decoded);
+                    }
+                }));
+            }
+            catch
+            {
+            }
         });
     }
 
@@ -1092,10 +1130,13 @@ internal sealed class PreviewOverlayWindow : Window
         }
         finally
         {
-            Topmost = true;
             _isShowingDialog = false;
-            Activate();
-            Focus();
+            if (!_isClosing)
+            {
+                Topmost = true;
+                Activate();
+                Focus();
+            }
         }
 
         if (result == true && !string.IsNullOrWhiteSpace(dlg.FileName))

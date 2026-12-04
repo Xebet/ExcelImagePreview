@@ -102,7 +102,7 @@ try {
     Write-Output "PASS RegisterXLL loaded: $xllPath (Excel PID=$excelPid)"
 
     $version = $excel.Run('ExcelImagePreviewVersion')
-    Assert-True ($version -eq '0.1.2') "Expected ExcelImagePreviewVersion() == '0.1.2', got '$version'"
+    Assert-True ($version -eq '0.1.3') "Expected ExcelImagePreviewVersion() == '0.1.3', got '$version'"
     Write-Output "PASS ExcelImagePreviewVersion() == $version"
 
     $excel7Hwnd = [IntPtr]::Zero
@@ -267,6 +267,24 @@ try {
     $okMax = $boundsMethod.Invoke($null, $args2)
     Assert-True ($okMax -and $args2[2] -and $args2[1].Width -gt $args1[1].Width) "Maximized bounds mismatch: $($args2[1]) Max=$($args2[2])"
     Write-Output "PASS Live Excel maximized bounds via DwmGetWindowAttribute: $($args2[1]) (Maximized=$($args2[2]))"
+
+    # Verify Excel-DNA Ribbon COM add-in registration & clean OnDisconnection teardown (never modifies HKCU COM add-in entries)
+    $ourComAddIn = $null
+    $comAddIns = $excel.COMAddIns
+    for ($i = 1; $i -le $comAddIns.Count; $i++) {
+        $ca = $comAddIns.Item($i)
+        if ($ca.Description -eq 'ExcelImagePreview' -and $ca.ProgId -like 'Dna_*') {
+            $ourComAddIn = $ca
+            break
+        }
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ca)
+    }
+    Assert-True ($null -ne $ourComAddIn -and $ourComAddIn.Connect) 'ExcelImagePreview COMAddIn was not connected'
+    $ourComAddIn.Connect = $false
+    Assert-True (-not $ourComAddIn.Connect) 'ExcelImagePreview COMAddIn did not disconnect cleanly'
+    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ourComAddIn)
+    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($comAddIns)
+    Write-Output 'PASS ExcelImagePreview COMAddIn connected and disconnected cleanly (OnDisconnection teardown verified)'
 }
 finally {
     if ($null -ne $workbook) { try { $workbook.Close($false) } catch {} }
@@ -280,5 +298,99 @@ finally {
     }
     if (Test-Path -LiteralPath $workDir) {
         Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Baseline-gated clean process exit + zero-crash verification in isolated child processes (never touches unrelated user EXCEL.EXE instances)
+$exitDriverPath = Join-Path ([System.IO.Path]::GetTempPath()) ('ExcelImagePreview.ExitCheck-' + [guid]::NewGuid().ToString('N') + '.ps1')
+try {
+    $exitDriverScript = @'
+param([string]$TargetXllPath)
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeExitPidHelper {
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+}
+"@
+$e = $null
+$wbs = $null
+$wb = $null
+try {
+    $e = New-Object -ComObject Excel.Application
+    $e.Visible = $true
+    $e.DisplayAlerts = $false
+    [uint32]$p = 0
+    [void][SmokeExitPidHelper]::GetWindowThreadProcessId([IntPtr]$e.Hwnd, [ref]$p)
+    Write-Output "EXIT_TEST_PID=$p"
+    if (-not [string]::IsNullOrWhiteSpace($TargetXllPath)) {
+        $ok = $e.RegisterXLL($TargetXllPath)
+        if (-not $ok) { throw "RegisterXLL failed during clean exit check." }
+    }
+    $wbs = $e.Workbooks
+    $wb = $wbs.Add()
+    Start-Sleep -Milliseconds 600
+    $wb.Close($false)
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wb); $wb = $null
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wbs); $wbs = $null
+    $e.Quit()
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($e); $e = $null
+} finally {
+    if ($null -ne $wb) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wb) } catch {} }
+    if ($null -ne $wbs) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wbs) } catch {} }
+    if ($null -ne $e) { try { $e.Quit() } catch {}; try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($e) } catch {} }
+}
+'@
+    Set-Content -LiteralPath $exitDriverPath -Value $exitDriverScript -Encoding UTF8
+
+    function Invoke-IsolatedExitCheck([string]$targetXll) {
+        $driverArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $exitDriverPath)
+        if (-not [string]::IsNullOrWhiteSpace($targetXll)) {
+            $driverArgs += @('-TargetXllPath', $targetXll)
+        }
+
+        $driverOutput = & powershell.exe @driverArgs 2>&1
+        $pidMatch = $driverOutput | Where-Object { $_ -match '^EXIT_TEST_PID=(\d+)$' } | Select-Object -First 1
+        Assert-True ($null -ne $pidMatch -and $pidMatch -match '^EXIT_TEST_PID=(\d+)$') "Failed to capture isolated Excel PID during clean exit check. Output: $($driverOutput -join ' | ')"
+        $childPid = [int]$Matches[1]
+        $childProc = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+        $exitedCleanly = $true
+        $exitCode = 0
+        if ($null -ne $childProc) {
+            $exitedCleanly = $childProc.WaitForExit(12000)
+            if ($exitedCleanly) {
+                $exitCode = $childProc.ExitCode
+            } else {
+                Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+            }
+        }
+        return [pscustomobject]@{
+            Pid = $childPid
+            ExitedCleanly = $exitedCleanly
+            ExitCode = $exitCode
+        }
+    }
+
+    $exitTestStart = Get-Date
+    $baselineExit = Invoke-IsolatedExitCheck ''
+    $withXllExit = Invoke-IsolatedExitCheck $xllPath
+
+    if ($baselineExit.ExitedCleanly -and $baselineExit.ExitCode -eq 0) {
+        Assert-True $withXllExit.ExitedCleanly "Isolated EXCEL.EXE PID=$($withXllExit.Pid) hung (did not exit within 12s) while clean baseline Excel exited cleanly."
+        Assert-True ($withXllExit.ExitCode -eq 0) ("Isolated EXCEL.EXE PID=$($withXllExit.Pid) exited with non-zero code $($withXllExit.ExitCode) (0x{0:X8})." -f ($withXllExit.ExitCode -band 0xFFFFFFFF))
+        Write-Output "PASS Clean process exit verified for isolated EXCEL.EXE PID=$($withXllExit.Pid) (baseline PID=$($baselineExit.Pid) & with-XLL ExitCode=0)"
+    } else {
+        Write-Output "INFO Baseline COM Excel (PID=$($baselineExit.Pid)) stayed alive >12s due to host COM add-ins; skipping COM exit latency gate while still verifying zero crash events"
+    }
+
+    Start-Sleep -Milliseconds 1500
+    $crashEvents = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $exitTestStart } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'EXCEL\.EXE' }
+    Assert-True ($null -eq $crashEvents -or @($crashEvents).Count -eq 0) "Detected EXCEL.EXE Application Error event after clean exit check."
+    Write-Output "PASS Zero EXCEL.EXE Application Error events detected after exit verification (with-XLL PID=$($withXllExit.Pid))"
+}
+finally {
+    if (Test-Path -LiteralPath $exitDriverPath) {
+        Remove-Item -LiteralPath $exitDriverPath -Force -ErrorAction SilentlyContinue
     }
 }

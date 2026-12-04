@@ -33,8 +33,8 @@
 ## 安装方法
 
 1. 前往 [Releases](https://github.com/Xebet/ExcelImagePreview/releases) 下载对应架构的压缩包：
-   - `ExcelImagePreview-v0.1.2-x64.zip`（64 位 Excel，绝大多数用户选择此项）
-   - `ExcelImagePreview-v0.1.2-x86.zip`（32 位 Excel）
+   - `ExcelImagePreview-v0.1.3-x64.zip`（64 位 Excel，绝大多数用户选择此项）
+   - `ExcelImagePreview-v0.1.3-x86.zip`（32 位 Excel）
 2. 解压到本地文件夹，关闭所有 Excel 窗口，右键以 PowerShell 运行 `Install-CurrentUser.ps1`。
    - 脚本会校验 SHA-256、解除网络下载阻止标记（`Unblock-File`），并安装到 `%LocalAppData%\ExcelImagePreview\AddIn\`。
 3. 打开 Excel → **文件** → **选项** → **加载项** → 底部 **管理：Excel 加载项** → **转到** → **浏览**，选择已安装的 `ExcelImagePreview64.xll`（或 `ExcelImagePreview32.xll`）并勾选确定。
@@ -57,7 +57,7 @@
 dotnet restore ExcelImagePreview.sln --configfile NuGet.Config --locked-mode
 dotnet build ExcelImagePreview.sln -c Release --no-restore
 dotnet test ExcelImagePreview.sln -c Release --no-build --no-restore
-./build/Package-Release.ps1 -Version 0.1.2
+./build/Package-Release.ps1 -Version 0.1.3
 ./build/Verify-Release.ps1
 ```
 

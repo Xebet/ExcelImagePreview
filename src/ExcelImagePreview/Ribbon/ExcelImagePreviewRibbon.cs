@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using ExcelDna.Integration.Extensibility;
 using ExcelImagePreview.AddIn;
 using ExcelImagePreview.Settings;
 
@@ -65,21 +66,62 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnLoad(IRibbonUI ribbonUi)
     {
-        _ribbonUi = ribbonUi;
+        _ribbonUi = AppServices.IsHostShuttingDown ? null : ribbonUi;
     }
 
-    public bool GetEnabled(IRibbonControl control) => AppServices.Settings.Current.Enabled;
+    public override void OnBeginShutdown(ref Array custom)
+    {
+        _ribbonUi = null;
+        AppServices.Shutdown(hostExit: true, allowJoin: true);
+        base.OnBeginShutdown(ref custom);
+    }
 
-    public int GetSelectedMonitorIndex(IRibbonControl control) =>
-        AppServices.Settings.Current.MonitorMode switch
+    public override void OnDisconnection(ext_DisconnectMode removeMode, ref Array custom)
+    {
+        _ribbonUi = null;
+        var isHostShutdown = removeMode == ext_DisconnectMode.ext_dm_HostShutdown;
+        AppServices.Shutdown(hostExit: isHostShutdown, allowJoin: true);
+        base.OnDisconnection(removeMode, ref custom);
+
+        if (isHostShutdown)
+        {
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public bool GetEnabled(IRibbonControl control) =>
+        !AppServices.IsHostShuttingDown && AppServices.Settings.Current.Enabled;
+
+    public int GetSelectedMonitorIndex(IRibbonControl control)
+    {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return 0;
+        }
+
+        return AppServices.Settings.Current.MonitorMode switch
         {
             PreviewMonitorMode.PrimaryScreen => 1,
             PreviewMonitorMode.ActiveScreen => 2,
             _ => 0
         };
+    }
 
     public int GetSelectedOpacityIndex(IRibbonControl control)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return 1;
+        }
+
         var opacity = AppServices.Settings.Current.BackdropOpacity;
         var index = Array.IndexOf(PreviewSettings.AllowedBackdropOpacities, opacity);
         return index >= 0 ? index : 1;
@@ -87,11 +129,21 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnEnabledChanged(IRibbonControl control, bool pressed)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         Update(settings => settings.Enabled = pressed);
     }
 
     public void OnPreviewSelected(IRibbonControl control)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         if (!AppServices.PreviewCurrentSelection())
         {
             MessageBox.Show(
@@ -104,6 +156,11 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnMonitorChanged(IRibbonControl control, string selectedId, int selectedIndex)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         var mode = selectedIndex switch
         {
             1 => PreviewMonitorMode.PrimaryScreen,
@@ -115,6 +172,11 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnOpacityChanged(IRibbonControl control, string selectedId, int selectedIndex)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         if (selectedIndex < 0 || selectedIndex >= PreviewSettings.AllowedBackdropOpacities.Length)
         {
             return;
@@ -126,11 +188,21 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnRestoreDefaults(IRibbonControl control)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         ApplySettingsChange(() => AppServices.Settings.Reset());
     }
 
     public void OnAbout(IRibbonControl control)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         var settings = AppServices.Settings.Current;
         var opacityPercent = (int)Math.Round(settings.BackdropOpacity * 100);
         var monitorLabel = settings.MonitorMode switch
@@ -161,6 +233,10 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     public void OnOpenFolder(IRibbonControl control)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
         try
         {
             var directory = Path.GetDirectoryName(ExcelDnaUtil.XllPath);
@@ -191,6 +267,11 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
 
     private void ApplySettingsChange(Action change)
     {
+        if (AppServices.IsHostShuttingDown)
+        {
+            return;
+        }
+
         try
         {
             change();
@@ -205,7 +286,10 @@ public sealed class ExcelImagePreviewRibbon : ExcelRibbon
         }
         finally
         {
-            _ribbonUi?.Invalidate();
+            if (!AppServices.IsHostShuttingDown)
+            {
+                _ribbonUi?.Invalidate();
+            }
         }
     }
 }

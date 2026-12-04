@@ -1,6 +1,8 @@
 using System;
+using System.Threading;
 using ExcelImagePreview.Diagnostics;
 using ExcelImagePreview.Input;
+using ExcelImagePreview.Interop;
 using ExcelImagePreview.Settings;
 using ExcelInterop = Microsoft.Office.Interop.Excel;
 
@@ -8,15 +10,15 @@ namespace ExcelImagePreview.Excel;
 
 internal sealed class ExcelEventBridge : IDisposable
 {
-    private readonly ExcelInterop.Application _application;
-    private readonly ExcelInterop.AppEvents_Event _appEvents;
+    private ExcelInterop.Application? _application;
+    private ExcelInterop.AppEvents_Event? _appEvents;
     private readonly SettingsManager _settings;
     private readonly DoubleClickDecisionEngine _decisionEngine;
     private readonly ExcelHitTester _hitTester;
     private readonly Func<bool> _isPreviewOpen;
     private readonly Action<ClickTargetRecord, WorkbookSnapshotLease?> _launchPreview;
     private readonly IDiagnosticLog _log;
-    private bool _disposed;
+    private int _disposed;
 
     internal ExcelEventBridge(
         ExcelInterop.Application application,
@@ -41,7 +43,7 @@ internal sealed class ExcelEventBridge : IDisposable
 
     private void OnSheetBeforeDoubleClick(object sheetObject, ExcelInterop.Range targetRange, ref bool cancel)
     {
-        if (_disposed || cancel)
+        if (Volatile.Read(ref _disposed) != 0 || cancel)
         {
             return;
         }
@@ -70,13 +72,19 @@ internal sealed class ExcelEventBridge : IDisposable
                 return;
             }
 
-            var workbook = sheet.Parent as ExcelInterop.Workbook ?? _application.ActiveWorkbook;
+            var app = _application;
+            if (Volatile.Read(ref _disposed) != 0 || app is null)
+            {
+                return;
+            }
+
+            var workbook = sheet.Parent as ExcelInterop.Workbook ?? app.ActiveWorkbook;
             if (workbook is null)
             {
                 return;
             }
 
-            var nowMs = Environment.TickCount & int.MaxValue;
+            var nowMs = NativeMethods.GetMonotonicTimestampMs();
             var (hit, lease) = _hitTester.ProbeEmbeddedRangeWithLease(
                 workbook,
                 sheet,
@@ -108,18 +116,24 @@ internal sealed class ExcelEventBridge : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
-        try
+        var appEvents = _appEvents;
+        _appEvents = null;
+        _application = null;
+
+        if (appEvents is not null)
         {
-            _appEvents.SheetBeforeDoubleClick -= OnSheetBeforeDoubleClick;
-        }
-        catch
-        {
+            try
+            {
+                appEvents.SheetBeforeDoubleClick -= OnSheetBeforeDoubleClick;
+            }
+            catch
+            {
+            }
         }
     }
 }

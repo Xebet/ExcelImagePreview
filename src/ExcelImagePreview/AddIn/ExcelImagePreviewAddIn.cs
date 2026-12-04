@@ -11,6 +11,6 @@ public sealed class ExcelImagePreviewAddIn : IExcelAddIn
 
     public void AutoClose()
     {
-        AppServices.Shutdown();
+        AppServices.Shutdown(hostExit: false, allowJoin: true);
     }
 }

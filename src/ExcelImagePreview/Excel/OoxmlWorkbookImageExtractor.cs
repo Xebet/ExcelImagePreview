@@ -105,7 +105,7 @@ internal sealed class OoxmlWorkbookImageExtractor
         @"(?:_xlfn\.)?DISPIMG\s*\(\s*[""']([^""']+)[""']",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ImageFormulaRegex = new Regex(
-        @"(?:^|[=+\s(,(])(?:_xlfn\.)?IMAGE\s*\(",
+        @"(?:^|[=+\s(,;])(?:_xlfn\.)?IMAGE\s*\(",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ImageUrlLiteralRegex = new Regex(
         @"(?:_xlfn\.)?IMAGE\s*\(\s*[""']([^""']+)[""']",

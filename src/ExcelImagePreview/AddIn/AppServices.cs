@@ -15,15 +15,26 @@ internal static class AppServices
 {
     private static readonly object Sync = new object();
     private static ServiceHost? _host;
+    private static SettingsManager? _fallbackSettings;
     private static string _status = "Not initialized";
+    private static int _hostShuttingDown;
+    private static bool _processExitRegistered;
 
-    internal static SettingsManager Settings => EnsureHost().Settings;
+    internal static bool IsHostShuttingDown => Volatile.Read(ref _hostShuttingDown) != 0;
+
+    internal static SettingsManager Settings => IsHostShuttingDown
+        ? GetFallbackSettings()
+        : EnsureHost().Settings;
+
     internal static string Status => _status;
 
     internal static void Initialize()
     {
         lock (Sync)
         {
+            Volatile.Write(ref _hostShuttingDown, 0);
+            RegisterProcessExitSafetyNetLocked();
+
             if (_host is not null)
             {
                 return;
@@ -34,6 +45,7 @@ internal static class AppServices
                 var host = new ServiceHost();
                 host.Start();
                 _host = host;
+                _fallbackSettings = host.Settings;
                 _status = "Active";
             }
             catch (Exception ex)
@@ -44,23 +56,41 @@ internal static class AppServices
         }
     }
 
-    internal static void Shutdown()
+    internal static void Shutdown(bool hostExit = false, bool allowJoin = true)
     {
         ServiceHost? hostToDispose;
         lock (Sync)
         {
+            if (hostExit)
+            {
+                Volatile.Write(ref _hostShuttingDown, 1);
+            }
+
             hostToDispose = _host;
             _host = null;
             _status = "Stopped";
         }
 
-        hostToDispose?.Dispose();
+        hostToDispose?.Dispose(allowJoin);
     }
 
     internal static bool PreviewCurrentSelection()
     {
+        if (IsHostShuttingDown)
+        {
+            return false;
+        }
+
         var host = EnsureHost();
         return host.PreviewCurrentSelection();
+    }
+
+    private static SettingsManager GetFallbackSettings()
+    {
+        lock (Sync)
+        {
+            return _fallbackSettings ??= new SettingsManager(new JsonSettingsStore());
+        }
     }
 
     private static ServiceHost EnsureHost()
@@ -69,13 +99,32 @@ internal static class AppServices
         {
             if (_host is null)
             {
-                _host = new ServiceHost();
-                _host.Start();
+                var host = new ServiceHost();
+                host.Start();
+                _host = host;
+                _fallbackSettings = host.Settings;
                 _status = "Active";
             }
 
             return _host;
         }
+    }
+
+    private static void RegisterProcessExitSafetyNetLocked()
+    {
+        if (_processExitRegistered)
+        {
+            return;
+        }
+
+        _processExitRegistered = true;
+        AppDomain.CurrentDomain.DomainUnload += OnAppDomainUnloadOrProcessExit;
+        AppDomain.CurrentDomain.ProcessExit += OnAppDomainUnloadOrProcessExit;
+    }
+
+    private static void OnAppDomainUnloadOrProcessExit(object? sender, EventArgs e)
+    {
+        Shutdown(hostExit: true, allowJoin: false);
     }
 
     private sealed class ServiceHost : IPreviewLaunchCoordinator, IDisposable
@@ -132,14 +181,14 @@ internal static class AppServices
 
         public void QueueClickProbe(long probeRequestSeq, int screenX, int screenY, IntPtr windowHandle, long timestampMs)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown)
             {
                 return;
             }
 
             _macroQueue.Queue(() =>
             {
-                if (Volatile.Read(ref _disposed) != 0 || IsPreviewOpen)
+                if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown || IsPreviewOpen)
                 {
                     return;
                 }
@@ -169,14 +218,14 @@ internal static class AppServices
 
         public void QueueLaunchCached(ClickTargetRecord target)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown)
             {
                 return;
             }
 
             _macroQueue.Queue(() =>
             {
-                if (Volatile.Read(ref _disposed) != 0 || IsPreviewOpen)
+                if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown || IsPreviewOpen)
                 {
                     return;
                 }
@@ -187,14 +236,14 @@ internal static class AppServices
 
         public void QueueFallbackProbeAndLaunch(int screenX, int screenY, IntPtr windowHandle, long timestampMs)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown)
             {
                 return;
             }
 
             _macroQueue.Queue(() =>
             {
-                if (Volatile.Read(ref _disposed) != 0 || IsPreviewOpen)
+                if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown || IsPreviewOpen)
                 {
                     return;
                 }
@@ -219,7 +268,7 @@ internal static class AppServices
                     timestampMs,
                     allowUnsavedSnapshot: false);
 
-                if (hit is not null && _decisionEngine.TryClaimLaunch(Environment.TickCount & int.MaxValue))
+                if (hit is not null && _decisionEngine.TryClaimLaunch(NativeMethods.GetMonotonicTimestampMs()))
                 {
                     LaunchGalleryForTarget(hit, existingLease: null);
                 }
@@ -228,7 +277,7 @@ internal static class AppServices
 
         internal bool PreviewCurrentSelection()
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown)
             {
                 return false;
             }
@@ -242,7 +291,7 @@ internal static class AppServices
             var hit = _hitTester.ProbeCurrentSelection(
                 app,
                 settings.IncludeWpsDispImg,
-                Environment.TickCount & int.MaxValue);
+                NativeMethods.GetMonotonicTimestampMs());
             if (hit is null)
             {
                 return false;
@@ -254,7 +303,7 @@ internal static class AppServices
 
         private void LaunchGalleryForTarget(ClickTargetRecord target, WorkbookSnapshotLease? existingLease = null)
         {
-            if (Volatile.Read(ref _disposed) != 0 || IsPreviewOpen)
+            if (Volatile.Read(ref _disposed) != 0 || IsHostShuttingDown || IsPreviewOpen)
             {
                 existingLease?.Dispose();
                 return;
@@ -315,7 +364,9 @@ internal static class AppServices
             }
         }
 
-        public void Dispose()
+        public void Dispose() => Dispose(allowJoin: true);
+
+        internal void Dispose(bool allowJoin)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
@@ -324,7 +375,9 @@ internal static class AppServices
 
             _mouseHook.Dispose();
             _eventBridge?.Dispose();
-            _previewHostThread.Dispose();
+            _eventBridge = null;
+            _snapshotProvider.ClearProbeCache();
+            _previewHostThread.Dispose(allowJoin);
         }
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using ExcelImagePreview.Interop;
 using ExcelImagePreview.Settings;
 
@@ -25,6 +26,7 @@ internal sealed class ExcelDoubleClickHook : IDisposable
     private readonly IPreviewLaunchCoordinator _coordinator;
     private readonly NativeMethods.MouseProc _callback;
     private readonly HookLifetime _lifetime;
+    private int _disposed;
 
     internal ExcelDoubleClickHook(
         DoubleClickDecisionEngine decisionEngine,
@@ -46,6 +48,11 @@ internal sealed class ExcelDoubleClickHook : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _settings.Changed -= OnSettingsChanged;
         _lifetime.Dispose();
     }
@@ -63,7 +70,7 @@ internal sealed class ExcelDoubleClickHook : IDisposable
 
     private IntPtr HookCallback(int code, IntPtr wParam, IntPtr lParam)
     {
-        if (code != NativeMethods.HcAction)
+        if (Volatile.Read(ref _disposed) != 0 || code != NativeMethods.HcAction)
         {
             return NativeMethods.CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
         }
@@ -86,7 +93,7 @@ internal sealed class ExcelDoubleClickHook : IDisposable
             }
 
             var isWorksheet = _regionDetector.IsWorksheetArea(data.WindowHandle, data.Point);
-            var nowMs = Environment.TickCount & int.MaxValue;
+            var nowMs = NativeMethods.GetMonotonicTimestampMs();
 
             if (message == NativeMethods.WmLButtonDown)
             {

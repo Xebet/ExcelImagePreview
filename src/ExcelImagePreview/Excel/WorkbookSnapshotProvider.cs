@@ -133,7 +133,21 @@ internal sealed class WorkbookSnapshotProvider
             if (TryGetSavedLocalOoxmlPath(workbook, out var localPath))
             {
                 var lease = OpenFromPath(localPath!, includeWpsDispImg, deleteOnDispose: false);
-                UpdateProbeCache(BuildFileCacheKey(localPath!), includeWpsDispImg, workbook, lease.Extractor);
+                try
+                {
+                    if (workbook.ActiveSheet is ExcelInterop.Worksheet activeSheet)
+                    {
+                        UpdateProbeCacheForSheet(
+                            BuildFileCacheKey(localPath!),
+                            includeWpsDispImg,
+                            activeSheet.Name,
+                            lease.Extractor);
+                    }
+                }
+                catch
+                {
+                }
+
                 return lease;
             }
 
@@ -190,8 +204,8 @@ internal sealed class WorkbookSnapshotProvider
             }
 
             using var lease = OpenFromPath(localPath!, includeWpsDispImg, deleteOnDispose: false);
-            UpdateProbeCache(key, includeWpsDispImg, workbook, lease.Extractor);
-            isImage = lease.Extractor.TryGetImageCell(sheetName, normalizedAddr, includeWpsDispImg, out _);
+            var sheetCells = UpdateProbeCacheForSheet(key, includeWpsDispImg, sheetName, lease.Extractor);
+            isImage = sheetCells.Contains(normalizedAddr);
             return true;
         }
         catch (Exception ex)
@@ -366,45 +380,43 @@ internal sealed class WorkbookSnapshotProvider
         return false;
     }
 
-    private void UpdateProbeCache(
+    internal void ClearProbeCache()
+    {
+        lock (_probeCacheSync)
+        {
+            _lastProbeCacheKey = null;
+            _lastRichImageCellsBySheet = null;
+        }
+    }
+
+    private HashSet<string> UpdateProbeCacheForSheet(
         string cacheKey,
         bool includeWpsDispImg,
-        ExcelInterop.Workbook workbook,
+        string sheetName,
         OoxmlWorkbookImageExtractor extractor)
     {
-        try
+        var extracted = extractor.ExtractSheet(sheetName, includeWpsDispImg);
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cell in extracted.CellImages)
         {
-            var activeSheet = workbook.ActiveSheet as ExcelInterop.Worksheet;
-            if (activeSheet is null)
-            {
-                return;
-            }
-
-            var sheetName = activeSheet.Name;
-            var extracted = extractor.ExtractSheet(sheetName, includeWpsDispImg);
-            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var cell in extracted.CellImages)
-            {
-                set.Add(cell.CellAddress);
-            }
-
-            lock (_probeCacheSync)
-            {
-                if (!string.Equals(_lastProbeCacheKey, cacheKey, StringComparison.OrdinalIgnoreCase) ||
-                    _lastProbeIncludeWps != includeWpsDispImg ||
-                    _lastRichImageCellsBySheet is null)
-                {
-                    _lastProbeCacheKey = cacheKey;
-                    _lastProbeIncludeWps = includeWpsDispImg;
-                    _lastRichImageCellsBySheet = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-                }
-
-                _lastRichImageCellsBySheet[sheetName] = set;
-            }
+            set.Add(cell.CellAddress);
         }
-        catch
+
+        lock (_probeCacheSync)
         {
+            if (!string.Equals(_lastProbeCacheKey, cacheKey, StringComparison.OrdinalIgnoreCase) ||
+                _lastProbeIncludeWps != includeWpsDispImg ||
+                _lastRichImageCellsBySheet is null)
+            {
+                _lastProbeCacheKey = cacheKey;
+                _lastProbeIncludeWps = includeWpsDispImg;
+                _lastRichImageCellsBySheet = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            _lastRichImageCellsBySheet[sheetName] = set;
         }
+
+        return set;
     }
 
     private void CleanupStaleSnapshots()
